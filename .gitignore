@@ -1,0 +1,19 @@
+# env
+.env
+.env.*
+!.env.example
+
+# node
+node_modules/
+dist/
+
+# go
+server/bin/
+*.test
+*.out
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

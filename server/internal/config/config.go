@@ -1,0 +1,72 @@
+// Package config loads server configuration from environment variables.
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/joho/godotenv"
+)
+
+type Config struct {
+	Port               string
+	DatabaseURL        string
+	RunMigrations      bool
+	CORSAllowedOrigins []string
+}
+
+func Load() (Config, error) {
+	if err := loadDotEnv(); err != nil {
+		return Config{}, err
+	}
+
+	cfg := Config{
+		Port:          getenv("PORT", "8080"),
+		DatabaseURL:   os.Getenv("DATABASE_URL"),
+		RunMigrations: getenv("RUN_MIGRATIONS", "true") == "true",
+	}
+	if cfg.DatabaseURL == "" {
+		return Config{}, errors.New("DATABASE_URL is required")
+	}
+	for _, origin := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		if origin = strings.TrimSpace(origin); origin != "" {
+			cfg.CORSAllowedOrigins = append(cfg.CORSAllowedOrigins, origin)
+		}
+	}
+	return cfg, nil
+}
+
+// loadDotEnv loads server/.env for local development. It walks up from the
+// working directory to the module root (the directory with go.mod), so it works
+// whether the server is started from server/, server/cmd/ or server/cmd/api/.
+// Variables already set in the environment take precedence, and a missing file
+// is not an error (in Docker, configuration comes from the environment).
+func loadDotEnv() error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			path := filepath.Join(dir, ".env")
+			if _, err := os.Stat(path); err != nil {
+				return nil
+			}
+			return godotenv.Load(path)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+}
+
+func getenv(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
+		return v
+	}
+	return fallback
+}

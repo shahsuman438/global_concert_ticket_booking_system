@@ -1,0 +1,44 @@
+name: concert-booking
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-concert}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-concert}
+      POSTGRES_DB: ${POSTGRES_DB:-concert}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  server:
+    build: ./server
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-concert}:${POSTGRES_PASSWORD:-concert}@db:5432/${POSTGRES_DB:-concert}?sslmode=disable
+      RUN_MIGRATIONS: "true"
+    ports:
+      - "${SERVER_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  app:
+    build: ./app
+    environment:
+      API_UPSTREAM: http://server:8080
+    ports:
+      - "${APP_PORT:-3000}:80"
+    depends_on:
+      - server
+    restart: unless-stopped
+
+volumes:
+  db-data:
