@@ -2,19 +2,14 @@ package booking
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
+
+	"concert-booking/server/internal/common"
+	"concert-booking/server/internal/tier"
 )
 
-// Error is a domain error with a stable machine-readable code and the HTTP
-// status it maps to (spec §4).
-type Error struct {
-	Status  int
-	Code    string
-	Message string
-	// Details lists the short tiers of an INSUFFICIENT_INVENTORY error.
-	Details []Shortage
-}
+// Error is a domain error with a stable machine-readable code.
+type Error = common.Error
 
 // Shortage is a tier with fewer tickets left than were requested.
 type Shortage struct {
@@ -22,42 +17,34 @@ type Shortage struct {
 	Available int    `json:"available"`
 }
 
-func (e *Error) Error() string { return e.Code + ": " + e.Message }
-
-// Is lets errors.Is match domain errors by code, regardless of message.
-func (e *Error) Is(target error) bool {
-	t, ok := target.(*Error)
-	return ok && t.Code == e.Code
-}
-
 const (
-	CodeInvalidRequest        = "INVALID_REQUEST"
+	CodeInvalidRequest        = common.CodeInvalidRequest
 	CodeMissingIdempotencyKey = "MISSING_IDEMPOTENCY_KEY"
 	CodeInvalidIdempotencyKey = "INVALID_IDEMPOTENCY_KEY"
 	CodePaymentFailed         = "PAYMENT_FAILED"
-	CodeEventNotFound         = "EVENT_NOT_FOUND"
+	CodeEventNotFound         = common.CodeEventNotFound
 	CodeInsufficientInventory = "INSUFFICIENT_INVENTORY"
 	CodeIdempotencyKeyReused  = "IDEMPOTENCY_KEY_REUSED"
 	CodeEventClosed           = "EVENT_CLOSED"
 	CodeServiceBusy           = "SERVICE_BUSY"
-	CodeInternal              = "INTERNAL_ERROR"
+	CodeInternal              = common.CodeInternal
 )
 
 var (
-	ErrEventNotFound = &Error{Status: http.StatusNotFound, Code: CodeEventNotFound,
+	ErrEventNotFound = &Error{Kind: common.KindNotFound, Code: CodeEventNotFound,
 		Message: "The event does not exist or has no tickets for this tier."}
-	ErrInsufficientInventory = &Error{Status: http.StatusConflict, Code: CodeInsufficientInventory,
+	ErrInsufficientInventory = &Error{Kind: common.KindConflict, Code: CodeInsufficientInventory,
 		Message: "Not enough tickets are available."}
-	ErrIdempotencyKeyReused = &Error{Status: http.StatusUnprocessableEntity, Code: CodeIdempotencyKeyReused,
+	ErrIdempotencyKeyReused = &Error{Kind: common.KindUnprocessable, Code: CodeIdempotencyKeyReused,
 		Message: "This Idempotency-Key was already used for a different booking request."}
-	ErrEventClosed = &Error{Status: http.StatusConflict, Code: CodeEventClosed,
+	ErrEventClosed = &Error{Kind: common.KindConflict, Code: CodeEventClosed,
 		Message: "Booking is closed: this event has already started."}
-	ErrServiceBusy = &Error{Status: http.StatusServiceUnavailable, Code: CodeServiceBusy,
+	ErrServiceBusy = &Error{Kind: common.KindBusy, Code: CodeServiceBusy,
 		Message: "Booking is very busy right now. No tickets were booked; please try again."}
 )
 
 func invalid(code, format string, args ...any) *Error {
-	return &Error{Status: http.StatusBadRequest, Code: code, Message: fmt.Sprintf(format, args...)}
+	return &Error{Kind: common.KindInvalid, Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
 // InvalidRequest is a 400 error for a malformed or invalid request body.
@@ -69,7 +56,7 @@ func InvalidRequest(format string, args ...any) *Error {
 func InsufficientInventory(short ...Shortage) *Error {
 	msgs := make([]string, len(short))
 	for i, s := range short {
-		name := DisplayName(s.Tier)
+		name := tier.DisplayName(s.Tier)
 		switch s.Available {
 		case 0:
 			msgs[i] = fmt.Sprintf("%s tickets are sold out.", name)
@@ -79,6 +66,6 @@ func InsufficientInventory(short ...Shortage) *Error {
 			msgs[i] = fmt.Sprintf("Only %d %s tickets remain.", s.Available, name)
 		}
 	}
-	return &Error{Status: http.StatusConflict, Code: CodeInsufficientInventory,
+	return &Error{Kind: common.KindConflict, Code: CodeInsufficientInventory,
 		Message: strings.Join(msgs, " "), Details: short}
 }

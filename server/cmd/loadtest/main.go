@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"concert-booking/server/internal/stats"
 )
 
 const (
@@ -126,14 +128,14 @@ func run(ctx context.Context) error {
 		slices.Sort(took)
 
 		result := "ok"
-		if p95 := percentile(took, 95); p95 > s.limit {
+		if p95 := stats.Percentile(took, 95); p95 > s.limit {
 			result, failed = fmt.Sprintf("p95 over %s", s.limit), true
 		}
 		if len(bad) > 0 {
 			result, failed = fmt.Sprintf("errors: %v", bad), true
 		}
 		fmt.Printf("%-24s %9s %9s %9s %8.0f  %s\n", s.name,
-			round(percentile(took, 50)), round(percentile(took, 95)), round(percentile(took, 99)),
+			round(stats.Percentile(took, 50)), round(stats.Percentile(took, 95)), round(stats.Percentile(took, 99)),
 			float64(*requests)/elapsed.Seconds(), result)
 	}
 
@@ -386,15 +388,6 @@ func parallel(n, limit int, fn func(i int)) {
 	}
 	close(next)
 	wg.Wait()
-}
-
-// percentile returns the p-th percentile of sorted, by the nearest-rank method.
-func percentile(sorted []time.Duration, p int) time.Duration {
-	if len(sorted) == 0 {
-		return 0
-	}
-	rank := (p*len(sorted) + 99) / 100
-	return sorted[max(rank, 1)-1]
 }
 
 func round(d time.Duration) time.Duration {

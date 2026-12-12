@@ -14,8 +14,8 @@ import (
 	"concert-booking/server/internal/booking"
 	"concert-booking/server/internal/config"
 	"concert-booking/server/internal/database"
+	"concert-booking/server/internal/event"
 	"concert-booking/server/internal/httpapi"
-	"concert-booking/server/internal/store"
 )
 
 func main() {
@@ -47,13 +47,15 @@ func run(logger *slog.Logger) error {
 		}
 	}
 
-	st := store.New(pool)
+	events := event.NewService(event.NewRepository(pool))
+	bookings := booking.NewService(booking.NewRepository(pool), booking.LocalSimulator{})
 	router := httpapi.NewRouter(httpapi.Deps{
-		Logger:      logger,
-		DB:          pool,
-		Events:      st,
-		Bookings:    st,
-		Payments:    booking.LocalSimulator{},
+		Logger: logger,
+		DB:     pool,
+		Controllers: []httpapi.Controller{
+			event.NewController(events, logger),
+			booking.NewController(bookings, logger),
+		},
 		CORSOrigins: cfg.CORSAllowedOrigins,
 	})
 

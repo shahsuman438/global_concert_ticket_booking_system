@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"concert-booking/server/internal/common"
 )
 
 type statusRecorder struct {
@@ -36,7 +38,7 @@ func recoverer(logger *slog.Logger, next http.Handler) http.Handler {
 		defer func() {
 			if v := recover(); v != nil {
 				logger.Error("panic", "value", v, "path", r.URL.Path)
-				writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error")
+				common.WriteError(w, http.StatusInternalServerError, common.CodeInternal, "internal server error")
 			}
 		}()
 		next.ServeHTTP(w, r)

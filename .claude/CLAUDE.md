@@ -14,20 +14,22 @@ docker compose up --build
 go run ./cmd/api
 go vet ./...
 go test ./...
-go test ./internal/store -run TestConcurrentSameKeyBooksOnce -v   # one test
+go test ./tests/booking -run TestConcurrentSameKeyBooksOnce -v   # one test
 go run ./cmd/loadtest -urls …   # books tickets: throwaway DB with scripts/seed_load.sql only (see README)
 
 # Frontend (from app/)
 npm run dev          # :5173, proxies /api to :8080
 npm test             # Vitest
-npx vitest run src/api/client.test.ts                             # one file
+npx vitest run tests/api/client.test.ts                             # one file
 npm run lint
 npm run build        # type-check + production build
 ```
 
 - `go run` does not reload. Restart the server after Go changes, or an old build keeps answering on :8080.
-- The tests in `server/internal/store/*_integration_test.go` are **skipped unless `TEST_DATABASE_URL` is set**, so a passing `go test ./...` without it does not cover booking or concurrency. Run them after any change to `store/` or the migrations.
-- Those tests write to whatever database the variable points at. They create and delete their own events; new tests should use `newFixture` rather than the seeded event.
+- Tests live in `server/tests/` and `app/tests/`, not next to the code. Go tests there use only exported names.
+- The `*_integration_test.go` tests and `tests/httpapi/contract_test.go` are **skipped unless `TEST_DATABASE_URL` is set**, so a passing `go test ./...` without it does not cover booking or concurrency. Run them after any change to `booking/`, `event/` or the migrations.
+- Those tests write to whatever database the variable points at. They create and delete their own events; new tests should use `testdb.NewFixture` rather than the seeded event. Each test package passes its own scope to `testdb.Main`.
+- `tests/httpapi/testdata/contract.golden` records every route's responses. Regenerate it (`-update`) only for an intended API change.
 - `go test -race` needs a C compiler.
 
 ## Layout
@@ -35,15 +37,20 @@ npm run build        # type-check + production build
 | Path | Contents |
 |------|----------|
 | `server/cmd/api` | Entrypoint and dependency wiring |
-| `server/internal/booking` | Domain: tiers, validation, request hash, payment simulator, errors. No HTTP or SQL |
-| `server/internal/store` | PostgreSQL access, including the booking transaction (`bookings.go`) |
-| `server/internal/httpapi` | Routes, handlers, middleware. Depends on small interfaces, faked in tests |
+| `server/internal/booking` | Bookings: `controller.go`, `service.go` (the transaction's steps), `repository.go` (its SQL), `data.go` (models and interfaces) |
+| `server/internal/event` | Event catalog, with the same four files |
+| `server/internal/common` | Domain errors, response writers, generic `Create`/`Get`/`GetBy` handlers |
+| `server/internal/tier` | Ticket tiers |
+| `server/internal/httpapi` | Router, health check and middleware |
 | `server/internal/database` | pgx pool and embedded SQL migrations |
+| `server/tests`, `app/tests` | All tests. Database fixtures are in `server/tests/testdb` |
 | `app/src/api` | Typed API client |
 | `server/cmd/loadtest`, `server/scripts` | Load and oversell checks, and their data |
 | `app/src/router`, `app/src/pages` | History API router; home, booking and not-found pages |
 | `app/src/hooks` | State, including idempotency keys (`useBooking.ts`) and the lazy list (`useEventList.ts`) |
 | `app/src/components` | UI |
+
+`booking` and `event` never import each other, and `service.go` and `data.go` import neither `net/http` nor `pgx` (checked by `tests/architecture`).
 
 ## Invariants
 
@@ -65,10 +72,10 @@ Do not break these; the system is built around them.
 ## Conventions
 
 - Until the first release's clients are gone, the API also accepts `tier`/`quantity`, treats `email` as optional and sends `tiers` in list items (spec 02 §4).
-- API errors are `{"error":{"code","message"}}`. Domain errors are `*booking.Error` (status, code, message), defined in `server/internal/booking/errors.go`; anything else becomes `500 INTERNAL_ERROR`.
+- API errors are `{"error":{"code","message"}}`. Domain errors are `*common.Error` (kind, code, message); each domain declares its own and `common/response.go` maps the kind to a status. Anything else becomes `500 INTERNAL_ERROR`.
 - Schema changes go in a new numbered file in `server/internal/database/migrations/`. Applied files are recorded by name and never re-run, so editing an old one has no effect on existing databases.
 - The server uses the standard library `net/http` router and `slog`; the frontend uses no UI library. Ask before adding dependencies.
-- Changing tiers touches `booking/tiers.go`, the `CHECK` constraint and seed (via a new migration), and `TierCode` in `app/src/api/types.ts`.
+- Changing tiers touches `tier/tier.go`, the `CHECK` constraint and seed (via a new migration), and `TierCode` in `app/src/api/types.ts`.
 
 ## Configuration
 

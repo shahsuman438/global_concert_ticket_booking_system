@@ -1,0 +1,350 @@
+=== health
+200
+Content-Type: application/json
+Vary: Origin
+{"status":"ok"}
+
+=== unknown route
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"NOT_FOUND","message":"route not found"}}
+
+=== preflight
+204
+Access-Control-Allow-Headers: Content-Type, Idempotency-Key
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+Access-Control-Allow-Origin: http://app.example
+Access-Control-Expose-Headers: Idempotent-Replayed
+Vary: Origin
+
+
+=== list
+200
+Access-Control-Allow-Headers: Content-Type, Idempotency-Key
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+Access-Control-Allow-Origin: http://app.example
+Access-Control-Expose-Headers: Idempotent-Replayed
+Cache-Control: public, max-age=15, stale-while-revalidate=30, stale-if-error=300
+Content-Type: application/json
+Vary: Origin
+{"events":[{"id":"<event1>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","tiers":[{"tier":"VIP","displayName":"VIP","priceCents":10000,"totalQuantity":10,"availableQuantity":10},{"tier":"FRONT_ROW","displayName":"Front Row","priceCents":5000,"totalQuantity":2,"availableQuantity":2},{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":30,"availableQuantity":30}],"minPriceCents":1000,"availability":"available"},{"id":"<event2>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","tiers":[{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":1,"availableQuantity":1}],"minPriceCents":1000,"availability":"available"}],"nextCursor":null}
+
+=== list empty
+200
+Cache-Control: public, max-age=15, stale-while-revalidate=30, stale-if-error=300
+Content-Type: application/json
+Vary: Origin
+{"events":[],"nextCursor":null}
+
+=== list page 1
+200
+Cache-Control: public, max-age=15, stale-while-revalidate=30, stale-if-error=300
+Content-Type: application/json
+Vary: Origin
+{"events":[{"id":"<event1>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","tiers":[{"tier":"VIP","displayName":"VIP","priceCents":10000,"totalQuantity":10,"availableQuantity":10},{"tier":"FRONT_ROW","displayName":"Front Row","priceCents":5000,"totalQuantity":2,"availableQuantity":2},{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":30,"availableQuantity":30}],"minPriceCents":1000,"availability":"available"}],"nextCursor":"<cursor>"}
+
+=== list page 2
+200
+Cache-Control: public, max-age=15, stale-while-revalidate=30, stale-if-error=300
+Content-Type: application/json
+Vary: Origin
+{"events":[{"id":"<event2>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","tiers":[{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":1,"availableQuantity":1}],"minPriceCents":1000,"availability":"available"}],"nextCursor":null}
+
+=== cursor of another search
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"cursor is not valid for this search."}}
+
+=== list limit=0
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"limit must be a number from 1 to 50."}}
+
+=== list limit=51
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"limit must be a number from 1 to 50."}}
+
+=== list q=%00
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"q must be text of at most 100 characters."}}
+
+=== list startsFrom=2027-01-01
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"startsFrom must be an RFC 3339 date and time."}}
+
+=== list startsBefore=x
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"startsBefore must be an RFC 3339 date and time."}}
+
+=== list cursor=nonsense
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"cursor is not valid for this search."}}
+
+=== get
+200
+Cache-Control: public, max-age=0, s-maxage=2
+Content-Type: application/json
+Vary: Origin
+{"event":{"id":"<event1>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","tiers":[{"tier":"VIP","displayName":"VIP","priceCents":10000,"totalQuantity":10,"availableQuantity":10},{"tier":"FRONT_ROW","displayName":"Front Row","priceCents":5000,"totalQuantity":2,"availableQuantity":2},{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":30,"availableQuantity":30}]}}
+
+=== get malformed id
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"EVENT_NOT_FOUND","message":"The event does not exist."}}
+
+=== get unknown id
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"EVENT_NOT_FOUND","message":"The event does not exist."}}
+
+=== confirmed
+201
+Content-Type: application/json
+Vary: Origin
+{"booking": {"id": "<uuid>", "items": [{"tier": "VIP", "quantity": 1, "lineTotalCents": 10000, "unitPriceCents": 10000}, {"tier": "GA", "quantity": 2, "lineTotalCents": 2000, "unitPriceCents": 1000}], "status": "confirmed", "eventId": "<event1>", "createdAt": "<time>", "totalPriceCents": 12000}}
+
+=== replay
+201
+Content-Type: application/json
+Idempotent-Replayed: true
+Vary: Origin
+{"booking": {"id": "<uuid>", "items": [{"tier": "VIP", "quantity": 1, "lineTotalCents": 10000, "unitPriceCents": 10000}, {"tier": "GA", "quantity": 2, "lineTotalCents": 2000, "unitPriceCents": 1000}], "status": "confirmed", "eventId": "<event1>", "createdAt": "<time>", "totalPriceCents": 12000}}
+
+=== key reused
+422
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"IDEMPOTENCY_KEY_REUSED","message":"This Idempotency-Key was already used for a different booking request."}}
+
+=== confirmed legacy
+201
+Content-Type: application/json
+Vary: Origin
+{"booking": {"id": "<uuid>", "tier": "VIP", "items": [{"tier": "VIP", "quantity": 2, "lineTotalCents": 20000, "unitPriceCents": 10000}], "status": "confirmed", "eventId": "<event1>", "quantity": 2, "createdAt": "<time>", "unitPriceCents": 10000, "totalPriceCents": 20000}}
+
+=== declined legacy
+402
+Content-Type: application/json
+Vary: Origin
+{"error": {"code": "PAYMENT_FAILED", "message": "The payment was declined. No tickets were booked."}, "booking": {"id": "<uuid>", "tier": "GA", "items": [{"tier": "GA", "quantity": 1, "lineTotalCents": 1000, "unitPriceCents": 1000}], "status": "payment_failed", "eventId": "<event1>", "quantity": 1, "createdAt": "<time>", "unitPriceCents": 1000, "totalPriceCents": 1000}}
+
+=== declined replay
+402
+Content-Type: application/json
+Idempotent-Replayed: true
+Vary: Origin
+{"error": {"code": "PAYMENT_FAILED", "message": "The payment was declined. No tickets were booked."}, "booking": {"id": "<uuid>", "tier": "GA", "items": [{"tier": "GA", "quantity": 1, "lineTotalCents": 1000, "unitPriceCents": 1000}], "status": "payment_failed", "eventId": "<event1>", "quantity": 1, "createdAt": "<time>", "unitPriceCents": 1000, "totalPriceCents": 1000}}
+
+=== declined items
+402
+Content-Type: application/json
+Vary: Origin
+{"error": {"code": "PAYMENT_FAILED", "message": "The payment was declined. No tickets were booked."}, "booking": {"id": "<uuid>", "items": [{"tier": "GA", "quantity": 1, "lineTotalCents": 1000, "unitPriceCents": 1000}], "status": "payment_failed", "eventId": "<event1>", "createdAt": "<time>", "totalPriceCents": 1000}}
+
+=== insufficient
+409
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INSUFFICIENT_INVENTORY","message":"Only 2 Front Row tickets remain.","details":[{"tier":"FRONT_ROW","available":2}]}}
+
+=== unknown event
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"EVENT_NOT_FOUND","message":"The event does not exist or has no tickets for this tier."}}
+
+=== unknown tier for event
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"EVENT_NOT_FOUND","message":"The event does not exist or has no tickets for this tier."}}
+
+=== no key and bad body fields
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"MISSING_IDEMPOTENCY_KEY","message":"The Idempotency-Key header is required."}}
+
+=== key too long
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_IDEMPOTENCY_KEY","message":"The Idempotency-Key header must be 1-255 printable ASCII characters."}}
+
+=== not json
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Request body must be a JSON object with eventId, items (tier and integer quantity), mockUserId and email."}}
+
+=== trailing data
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Request body must be a JSON object with eventId, items (tier and integer quantity), mockUserId and email."}}
+
+=== fractional quantity
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Request body must be a JSON object with eventId, items (tier and integer quantity), mockUserId and email."}}
+
+=== bad event id
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"eventId must be a valid UUID."}}
+
+=== bad tier
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"tier must be one of VIP, FRONT_ROW or GA."}}
+
+=== repeated tier
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"items must not repeat a tier."}}
+
+=== no items
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"items must list 1-3 tiers."}}
+
+=== both forms
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Send either items or tier and quantity, not both."}}
+
+=== over total
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"A booking can have at most 10 tickets in total."}}
+
+=== empty user
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"mockUserId must be 1-64 characters."}}
+
+=== bad email
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"email must be a valid email address of at most 254 characters."}}
+
+=== service busy
+503
+Cache-Control: no-store
+Content-Type: application/json
+Retry-After: 1
+Vary: Origin
+{"error":{"code":"SERVICE_BUSY","message":"Booking is very busy right now. No tickets were booked; please try again."}}
+
+=== retry after busy
+201
+Content-Type: application/json
+Vary: Origin
+{"booking": {"id": "<uuid>", "tier": "GA", "items": [{"tier": "GA", "quantity": 1, "lineTotalCents": 1000, "unitPriceCents": 1000}], "status": "confirmed", "eventId": "<event2>", "quantity": 1, "createdAt": "<time>", "unitPriceCents": 1000, "totalPriceCents": 1000}}
+
+=== sold out
+409
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INSUFFICIENT_INVENTORY","message":"General Admission tickets are sold out.","details":[{"tier":"GA","available":0}]}}
+
+=== list after sales
+200
+Cache-Control: public, max-age=15, stale-while-revalidate=30, stale-if-error=300
+Content-Type: application/json
+Vary: Origin
+{"events":[{"id":"<event1>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","tiers":[{"tier":"VIP","displayName":"VIP","priceCents":10000,"totalQuantity":10,"availableQuantity":7},{"tier":"FRONT_ROW","displayName":"Front Row","priceCents":5000,"totalQuantity":2,"availableQuantity":2},{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":30,"availableQuantity":28}],"minPriceCents":1000,"availability":"available"},{"id":"<event2>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","tiers":[{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":1,"availableQuantity":0}],"minPriceCents":1000,"availability":"sold_out"}],"nextCursor":null}
+
+=== event closed
+409
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"EVENT_CLOSED","message":"Booking is closed: this event has already started."}}
+
+=== replay after close
+201
+Content-Type: application/json
+Idempotent-Replayed: true
+Vary: Origin
+{"booking": {"id": "<uuid>", "tier": "VIP", "items": [{"tier": "VIP", "quantity": 2, "lineTotalCents": 20000, "unitPriceCents": 10000}], "status": "confirmed", "eventId": "<event1>", "quantity": 2, "createdAt": "<time>", "unitPriceCents": 10000, "totalPriceCents": 20000}}
+
+=== health down
+503
+Content-Type: application/json
+Vary: Origin
+{"status":"unavailable"}
+
+=== list down
+500
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INTERNAL_ERROR","message":"could not load events"}}
+
+=== get down
+500
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INTERNAL_ERROR","message":"could not load the event"}}
+
+=== booking down
+500
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INTERNAL_ERROR","message":"Something went wrong. No tickets were booked; please try again."}}
+

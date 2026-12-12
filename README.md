@@ -92,9 +92,11 @@ Unit tests cover:
 - email validation;
 - cursors, filters and cache headers;
 - how errors map to HTTP statuses;
-- the HTTP handlers.
+- the services, with a fake repository;
+- the controllers, with a fake service, and the generic handlers;
+- the dependency rules between packages.
 
-The **PostgreSQL integration and concurrency tests** in `internal/store/*_integration_test.go` run only when `TEST_DATABASE_URL` is set; otherwise they are skipped. They need a real database, because a mock cannot reproduce row locks. Each test creates and deletes its own events, so the tests can share a database with the seed data. A separate database is still recommended:
+The **PostgreSQL integration, concurrency and HTTP contract tests** (`*_integration_test.go` under `server/tests/`, and `server/tests/httpapi/contract_test.go`) run only when `TEST_DATABASE_URL` is set; otherwise they are skipped. They need a real database, because a mock cannot reproduce row locks. Each test creates and deletes its own events, so the tests can share a database with the seed data. A separate database is still recommended:
 
 ```sh
 # bash
@@ -276,7 +278,7 @@ Sending the same request again with the same key returns the **original** status
 
 ## How double-booking is prevented
 
-PostgreSQL is the only authority for inventory; there are no in-memory locks or caches. Each booking runs in one transaction, implemented in [`server/internal/store/bookings.go`](server/internal/store/bookings.go):
+PostgreSQL is the only authority for inventory; there are no in-memory locks or caches. Each booking runs in one transaction, implemented in [`server/internal/booking/service.go`](server/internal/booking/service.go), with its SQL in [`repository.go`](server/internal/booking/repository.go):
 
 1. Claim the idempotency key: `INSERT … ON CONFLICT DO NOTHING` on the primary key `(mock_user_id, idempotency_key)`.
 2. Lock the inventory rows of all requested tiers with one `SELECT … ORDER BY tier FOR UPDATE`. Other bookings for those tiers wait until this transaction ends, for at most 3 s.
@@ -312,14 +314,19 @@ app/                         React + TS (Vite); nginx serves the build in Docker
   src/pages/                 home, booking and not-found pages
   src/hooks/                 event list, one event, booking (idempotency keys), mock user ID
   src/components/            search, event list, booking form and result
+  tests/                     all frontend tests; support/ holds the fake API and setup
 server/
   cmd/api/                   entrypoint, graceful shutdown
   cmd/loadtest/              load and oversell checks
   scripts/                   load-test data
-  internal/booking/          domain: tiers, validation, request hash, payment simulator, errors
-  internal/store/            PostgreSQL access: catalog + transactional booking (+ integration tests)
-  internal/httpapi/          routes, handlers, middleware
+  internal/booking/          bookings: controller, service, repository, data, validation, payment
+  internal/event/            event catalog: controller, service, repository, data
+  internal/common/           domain errors, response writers, generic Create/Get/GetBy handlers
+  internal/tier/             ticket tiers
+  internal/httpapi/          router, health check, middleware
+  internal/stats/            percentiles for the load checks
   internal/database/         pgx pool + embedded, advisory-locked migrations
+  tests/                     all Go tests, one folder per package; testdb/ holds the database fixtures
 docker-compose.yml           db + server + app
 ```
 

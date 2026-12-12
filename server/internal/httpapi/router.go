@@ -7,8 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"concert-booking/server/internal/booking"
-	"concert-booking/server/internal/store"
+	"concert-booking/server/internal/common"
 )
 
 // Pinger reports whether the database is reachable.
@@ -16,25 +15,16 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// EventLister reads the event catalog.
-type EventLister interface {
-	// ListEvents returns a page of future events and whether more follow.
-	ListEvents(ctx context.Context, f store.EventFilter) ([]store.EventSummary, bool, error)
-	GetEvent(ctx context.Context, id string) (store.Event, error)
-}
-
-// Booker runs a booking attempt. The request is normalized and validated.
-type Booker interface {
-	Book(ctx context.Context, req booking.Request, pay booking.PaymentSimulator) (booking.Result, error)
+// Controller adds a domain's routes.
+type Controller interface {
+	Register(mux *http.ServeMux)
 }
 
 // Deps are the router's dependencies.
 type Deps struct {
 	Logger      *slog.Logger
 	DB          Pinger
-	Events      EventLister
-	Bookings    Booker
-	Payments    booking.PaymentSimulator
+	Controllers []Controller
 	CORSOrigins []string
 }
 
@@ -42,17 +32,18 @@ type handlers struct {
 	Deps
 }
 
+// NewRouter builds the API from the health check and the domain controllers.
 func NewRouter(d Deps) http.Handler {
 	h := &handlers{Deps: d}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.health)
-	mux.HandleFunc("GET /api/events", h.listEvents)
-	mux.HandleFunc("GET /api/events/{id}", h.getEvent)
-	mux.HandleFunc("POST /api/bookings", h.createBooking)
+	for _, c := range d.Controllers {
+		c.Register(mux)
+	}
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", "route not found")
+		common.WriteError(w, http.StatusNotFound, "NOT_FOUND", "route not found")
 	})
 
 	return recoverer(d.Logger, requestLogger(d.Logger, cors(d.CORSOrigins, mux)))
@@ -62,8 +53,8 @@ func (h *handlers) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := h.DB.Ping(ctx); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+		common.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	common.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
