@@ -3,6 +3,8 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+
+	"concert-booking/server/internal/booking"
 )
 
 type errorBody struct {
@@ -10,8 +12,9 @@ type errorBody struct {
 }
 
 type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string             `json:"code"`
+	Message string             `json:"message"`
+	Details []booking.Shortage `json:"details,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -21,5 +24,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: message}})
+	writeErrorDetail(w, status, errorDetail{Code: code, Message: message})
+}
+
+// writeErrorDetail sends an error. Errors are never cached.
+func writeErrorDetail(w http.ResponseWriter, status int, detail errorDetail) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, errorBody{Error: detail})
 }

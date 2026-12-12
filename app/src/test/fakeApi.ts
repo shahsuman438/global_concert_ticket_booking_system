@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { Booking, ConcertEvent } from '../api/types'
+import type { Booking, ConcertEvent, EventSummary } from '../api/types'
 
 export const EVENT_ID = '4b7f6c1e-8a1d-4c55-9f0e-2a6f3c1d9e10'
 
@@ -9,7 +9,8 @@ export function makeEvent(overrides: Partial<Record<'VIP' | 'FRONT_ROW' | 'GA', 
     id: EVENT_ID,
     name: 'Global Concert 2026',
     venue: 'Example Arena',
-    startsAt: '2026-12-31T20:00:00Z',
+    // Far enough ahead that booking stays open whenever the tests run.
+    startsAt: '2099-12-31T20:00:00Z',
     tiers: [
       { tier: 'VIP', displayName: 'VIP', priceCents: 10000, totalQuantity: 50, availableQuantity: avail.VIP },
       { tier: 'FRONT_ROW', displayName: 'Front Row', priceCents: 5000, totalQuantity: 100, availableQuantity: avail.FRONT_ROW },
@@ -18,13 +19,15 @@ export function makeEvent(overrides: Partial<Record<'VIP' | 'FRONT_ROW' | 'GA', 
   }
 }
 
+export function makeSummary(overrides: Partial<EventSummary> = {}): EventSummary {
+  return { ...makeEvent(), minPriceCents: 1000, availability: 'available', ...overrides }
+}
+
 export function makeBooking(overrides: Partial<Booking> = {}): Booking {
   return {
     id: 'booking-1',
     eventId: EVENT_ID,
-    tier: 'VIP',
-    quantity: 1,
-    unitPriceCents: 10000,
+    items: [{ tier: 'VIP', quantity: 1, unitPriceCents: 10000, lineTotalCents: 10000 }],
     totalPriceCents: 10000,
     status: 'confirmed',
     createdAt: '2026-12-11T10:00:00Z',
@@ -39,28 +42,46 @@ export function jsonResponse(status: number, body: unknown, headers: Record<stri
   })
 }
 
+const notFound = () =>
+  jsonResponse(404, { error: { code: 'EVENT_NOT_FOUND', message: 'The event does not exist.' } })
+
 export interface BookingCall {
   key: string | null
   body: Record<string, unknown>
 }
 
 /**
- * Stubs global fetch. GET /api/events returns `events()`; each POST
- * /api/bookings is answered by the next handler in `bookingResponses`.
+ * Stubs global fetch. GET /api/events is answered by `list` if given, and
+ * otherwise returns `events()` as the only page. GET /api/events/{id}
+ * returns `event(id)` or a 404 when that is null, and each POST /api/bookings
+ * is answered by the next handler in `bookingResponses`.
  */
 export function stubApi(options: {
-  events?: () => ConcertEvent[]
+  events?: () => EventSummary[]
+  list?: (params: URLSearchParams) => Response | Promise<Response>
+  event?: (id: string) => ConcertEvent | null
   bookingResponses?: Array<() => Promise<Response> | Response>
 }) {
   const bookingCalls: BookingCall[] = []
-  let eventCalls = 0
+  const listQueries: URLSearchParams[] = []
+  const calls = { list: 0, event: 0 }
   const queue = [...(options.bookingResponses ?? [])]
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
-    if (url.endsWith('/api/events')) {
-      eventCalls++
-      return jsonResponse(200, { events: options.events?.() ?? [makeEvent()] })
+    const [path, query] = url.split('?')
+    if (path.endsWith('/api/events')) {
+      calls.list++
+      const params = new URLSearchParams(query)
+      listQueries.push(params)
+      if (options.list) return options.list(params)
+      return jsonResponse(200, { events: options.events?.() ?? [makeSummary()], nextCursor: null })
+    }
+    const id = /\/api\/events\/([^/?]+)$/.exec(url)?.[1]
+    if (id) {
+      calls.event++
+      const event = options.event ? options.event(id) : id === EVENT_ID ? makeEvent() : null
+      return event ? jsonResponse(200, { event }) : notFound()
     }
     if (url.endsWith('/api/bookings') && init?.method === 'POST') {
       const headers = new Headers(init.headers)
@@ -73,5 +94,5 @@ export function stubApi(options: {
   })
 
   vi.stubGlobal('fetch', fetchMock)
-  return { bookingCalls, eventCalls: () => eventCalls }
+  return { bookingCalls, listQueries, listCalls: () => calls.list, eventCalls: () => calls.event }
 }

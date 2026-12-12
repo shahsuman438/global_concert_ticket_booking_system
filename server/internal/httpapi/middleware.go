@@ -50,9 +50,11 @@ func cors(origins []string, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Catalog responses are publicly cacheable, so a shared cache must key
+		// them by origin, including requests that get no CORS headers.
+		w.Header().Set("Vary", "Origin")
 		if origin := r.Header.Get("Origin"); origin != "" && slices.Contains(origins, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key")
 			w.Header().Set("Access-Control-Expose-Headers", "Idempotent-Replayed")

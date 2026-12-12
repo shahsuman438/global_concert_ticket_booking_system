@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
@@ -14,6 +15,7 @@ type Config struct {
 	Port               string
 	DatabaseURL        string
 	RunMigrations      bool
+	DBMaxConns         int32
 	CORSAllowedOrigins []string
 }
 
@@ -30,6 +32,11 @@ func Load() (Config, error) {
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")
 	}
+	maxConns, err := strconv.ParseInt(getenv("DB_MAX_CONNS", "20"), 10, 32)
+	if err != nil || maxConns < 1 {
+		return Config{}, errors.New("DB_MAX_CONNS must be a positive number")
+	}
+	cfg.DBMaxConns = int32(maxConns)
 	for _, origin := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
 		if origin = strings.TrimSpace(origin); origin != "" {
 			cfg.CORSAllowedOrigins = append(cfg.CORSAllowedOrigins, origin)

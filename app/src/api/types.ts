@@ -16,28 +16,42 @@ export interface ConcertEvent {
   tiers: Tier[]
 }
 
+export interface EventSummary extends ConcertEvent {
+  minPriceCents: number
+  availability: 'available' | 'few_left' | 'sold_out'
+}
+
 export interface EventsResponse {
-  events: ConcertEvent[]
+  events: EventSummary[]
+  nextCursor: string | null
 }
 
 export interface ApiErrorBody {
   error: { code: string; message: string }
 }
 
-export interface BookingRequest {
-  eventId: string
+export interface BookingItemRequest {
   tier: TierCode
   quantity: number
+}
+
+export interface BookingRequest {
+  eventId: string
+  items: BookingItemRequest[]
   mockUserId: string
+  email: string
   simulatePaymentFailure: boolean
+}
+
+export interface BookingItem extends BookingItemRequest {
+  unitPriceCents: number
+  lineTotalCents: number
 }
 
 export interface Booking {
   id: string
   eventId: string
-  tier: TierCode
-  quantity: number
-  unitPriceCents: number
+  items: BookingItem[]
   totalPriceCents: number
   status: 'confirmed' | 'payment_failed'
   createdAt: string

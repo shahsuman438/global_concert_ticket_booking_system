@@ -29,7 +29,7 @@ var testPool *pgxpool.Pool
 func TestMain(m *testing.M) {
 	if url := os.Getenv("TEST_DATABASE_URL"); url != "" {
 		ctx := context.Background()
-		pool, err := database.Connect(ctx, url)
+		pool, err := database.Connect(ctx, url, 0)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "connect test database:", err)
 			os.Exit(1)
@@ -115,7 +115,7 @@ func newFixture(t *testing.T, inventory map[string]int) fixture {
 // Fixture data is marked with these values so leftovers can be recognised.
 const (
 	testEventName  = "Test Event"
-	testEventVenue = "Test Venue"
+	testEventVenue = "integration-test-venue"
 	testUserPrefix = "test-user-"
 )
 
@@ -125,13 +125,13 @@ const (
 func sweepLeftoverFixtures(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, q := range []string{
 		`DELETE FROM idempotency_records WHERE mock_user_id LIKE 'test-user-%'`,
-		`DELETE FROM bookings WHERE event_id IN (SELECT id FROM events WHERE name = $1 AND venue = $2)`,
-		`DELETE FROM ticket_inventory WHERE event_id IN (SELECT id FROM events WHERE name = $1 AND venue = $2)`,
-		`DELETE FROM events WHERE name = $1 AND venue = $2`,
+		`DELETE FROM bookings WHERE event_id IN (SELECT id FROM events WHERE venue = $1)`,
+		`DELETE FROM ticket_inventory WHERE event_id IN (SELECT id FROM events WHERE venue = $1)`,
+		`DELETE FROM events WHERE venue = $1`,
 	} {
 		var args []any
 		if !strings.Contains(q, "LIKE") {
-			args = []any{testEventName, testEventVenue}
+			args = []any{testEventVenue}
 		}
 		if _, err := pool.Exec(ctx, q, args...); err != nil {
 			return fmt.Errorf("sweep %q: %w", q, err)
@@ -172,7 +172,9 @@ func (f fixture) available(t *testing.T, tier string) int {
 func (f fixture) bookings(t *testing.T, status string) (rows, quantity int) {
 	t.Helper()
 	if err := testPool.QueryRow(context.Background(),
-		`SELECT count(*), coalesce(sum(quantity), 0) FROM bookings WHERE event_id = $1 AND status = $2`,
+		`SELECT count(DISTINCT b.id), coalesce(sum(i.quantity), 0)
+		 FROM bookings b LEFT JOIN booking_items i ON i.booking_id = b.id
+		 WHERE b.event_id = $1 AND b.status = $2`,
 		f.eventID, status).Scan(&rows, &quantity); err != nil {
 		t.Fatalf("count bookings: %v", err)
 	}

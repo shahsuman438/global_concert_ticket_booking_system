@@ -2,7 +2,7 @@
 
 Concert ticket booking system: React + TypeScript frontend (`app/`), Go API (`server/`), PostgreSQL.
 
-The spec of record is `.claude/specs/01_ticket_booking.md`; the implementation plan is `.claude/plan/01ticket_booking_plan.md`. `README.md` covers setup, the API and design trade-offs.
+The specs of record are `.claude/specs/01_ticket_booking.md` and `.claude/specs/02_feature.md`, which extends it; the plans are in `.claude/plan/`. `README.md` covers setup, the API and design trade-offs.
 
 ## Commands
 
@@ -15,6 +15,7 @@ go run ./cmd/api
 go vet ./...
 go test ./...
 go test ./internal/store -run TestConcurrentSameKeyBooksOnce -v   # one test
+go run ./cmd/loadtest -urls …   # books tickets: throwaway DB with scripts/seed_load.sql only (see README)
 
 # Frontend (from app/)
 npm run dev          # :5173, proxies /api to :8080
@@ -39,7 +40,9 @@ npm run build        # type-check + production build
 | `server/internal/httpapi` | Routes, handlers, middleware. Depends on small interfaces, faked in tests |
 | `server/internal/database` | pgx pool and embedded SQL migrations |
 | `app/src/api` | Typed API client |
-| `app/src/hooks` | State, including idempotency keys (`useBooking.ts`) |
+| `server/cmd/loadtest`, `server/scripts` | Load and oversell checks, and their data |
+| `app/src/router`, `app/src/pages` | History API router; home, booking and not-found pages |
+| `app/src/hooks` | State, including idempotency keys (`useBooking.ts`) and the lazy list (`useEventList.ts`) |
 | `app/src/components` | UI |
 
 ## Invariants
@@ -47,17 +50,21 @@ npm run build        # type-check + production build
 Do not break these; the system is built around them.
 
 - PostgreSQL is the only authority for inventory. No in-memory locks or cached counts in the booking path.
-- A booking is one transaction: claim the idempotency key, lock the inventory row (`SELECT … FOR UPDATE`), check availability, simulate payment, write, commit. Respond only after the commit.
-- No network calls while the row lock is held.
+- A booking is one transaction: claim the idempotency key, lock every requested inventory row in one query (`ORDER BY tier … FOR UPDATE`, 3 s `lock_timeout`), check availability, simulate payment, write, commit. Respond only after the commit.
+- No network calls while row locks are held.
+- A booking's lines are in `booking_items`. `bookings.tier`, `quantity` and `unit_price_cents` are unused, nullable leftovers of the first release.
 - Bookings are all-or-nothing. A declined payment records a `payment_failed` booking and consumes no tickets.
 - A replayed request returns the stored status and body byte for byte, plus `Idempotent-Replayed: true`. The first response is also written from the stored bytes.
 - Only `201` and `402` are stored against a key. Other outcomes roll back the key claim so it can be reused.
+- The request hash ignores item order, and a one-item request without email hashes as in the first release, so retries in flight during a deploy still replay.
+- The email is personal data: never in logs, URLs, error messages or responses.
 - Totals come from `ticket_inventory.price_cents`, never from the client. Money is integer cents.
 - The frontend reuses an idempotency key only to retry the same request after a network error, timeout or `5xx`.
 - `createBooking` in `app/src/api/client.ts` never throws; it returns a `BookingOutcome`.
 
 ## Conventions
 
+- Until the first release's clients are gone, the API also accepts `tier`/`quantity`, treats `email` as optional and sends `tiers` in list items (spec 02 §4).
 - API errors are `{"error":{"code","message"}}`. Domain errors are `*booking.Error` (status, code, message), defined in `server/internal/booking/errors.go`; anything else becomes `500 INTERNAL_ERROR`.
 - Schema changes go in a new numbered file in `server/internal/database/migrations/`. Applied files are recorded by name and never re-run, so editing an old one has no effect on existing databases.
 - The server uses the standard library `net/http` router and `slog`; the frontend uses no UI library. Ask before adding dependencies.

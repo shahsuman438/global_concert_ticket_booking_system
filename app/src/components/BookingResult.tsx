@@ -4,6 +4,8 @@ import { formatCents } from '../utils'
 interface Props {
   outcome: BookingOutcome
   tiers: Tier[]
+  /** The email submitted with the booking; the server does not echo it. */
+  email: string
   pending: boolean
   onRetry: () => void
 }
@@ -12,9 +14,10 @@ const rejectedTitles: Record<string, string> = {
   INSUFFICIENT_INVENTORY: 'Not enough tickets left',
   INVALID_REQUEST: 'Please check your booking',
   EVENT_NOT_FOUND: 'This event or tier is no longer available',
+  EVENT_CLOSED: 'Booking closed',
 }
 
-export function BookingResult({ outcome, tiers, pending, onRetry }: Props) {
+export function BookingResult({ outcome, tiers, email, pending, onRetry }: Props) {
   const tierName = (code: string) => tiers.find((t) => t.tier === code)?.displayName ?? code
 
   switch (outcome.kind) {
@@ -28,12 +31,16 @@ export function BookingResult({ outcome, tiers, pending, onRetry }: Props) {
             <dd>
               <code>{b.id}</code>
             </dd>
-            <dt>Tier</dt>
-            <dd>{tierName(b.tier)}</dd>
-            <dt>Quantity</dt>
-            <dd>{b.quantity}</dd>
+            <dt>Tickets</dt>
+            {b.items.map((item) => (
+              <dd key={item.tier}>
+                {item.quantity} × {tierName(item.tier)}: {formatCents(item.lineTotalCents)}
+              </dd>
+            ))}
             <dt>Total paid</dt>
             <dd>{formatCents(b.totalPriceCents)}</dd>
+            <dt>Email</dt>
+            <dd>{email}</dd>
           </dl>
         </div>
       )

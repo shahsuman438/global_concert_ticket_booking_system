@@ -4,6 +4,13 @@ export function formatCents(cents: number): string {
   return usd.format(cents / 100)
 }
 
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' })
+
+/** A date and time in the user's locale and time zone. */
+export function formatDate(iso: string): string {
+  return dateFormat.format(new Date(iso))
+}
+
 /**
  * Returns a random UUIDv4. crypto.randomUUID only exists in secure contexts
  * (HTTPS or localhost), so fall back to getRandomValues elsewhere.

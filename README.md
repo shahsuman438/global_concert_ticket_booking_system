@@ -1,14 +1,14 @@
 # Global Concert Ticket Booking System
 
 A concert ticket booking app with a React + TypeScript frontend (`app/`), a Go API (`server/`), and PostgreSQL as the source of truth.
-Users can see ticket tiers and availability, book 1–10 tickets in a tier, and see whether the simulated payment and booking succeeded.
+Users can browse and search events, open one, book 1–10 tickets across its tiers, and see whether the simulated payment and booking succeeded.
 
 The two properties the system is built around:
 
 - **No overselling.** Concurrent bookings can never sell more tickets than exist.
 - **Safe retries.** Re-sending a booking request with the same `Idempotency-Key` can never book twice.
 
-The full specification is in [`.claude/specs/01_ticket_booking.md`](.claude/specs/01_ticket_booking.md), and the implementation plan is in [`.claude/plan/01ticket_booking_plan.md`](.claude/plan/01ticket_booking_plan.md).
+The specifications are [`01_ticket_booking.md`](.claude/specs/01_ticket_booking.md) and [`02_feature.md`](.claude/specs/02_feature.md), which extends it. The implementation plans are [`01ticket_booking_plan.md`](.claude/plan/01ticket_booking_plan.md) and [`02_feature.md`](.claude/plan/02_feature.md).
 
 | Tier              | Code        | Price |
 |-------------------|-------------|-------|
@@ -21,10 +21,12 @@ The full specification is in [`.claude/specs/01_ticket_booking.md`](.claude/spec
 - [Quick start (Docker)](#quick-start-docker)
 - [Local development](#local-development)
 - [Tests and checks](#tests-and-checks)
+- [Pages](#pages)
 - [API](#api)
 - [How double-booking is prevented](#how-double-booking-is-prevented)
 - [Idempotency](#idempotency)
 - [Project layout](#project-layout)
+- [Upgrading from the first release](#upgrading-from-the-first-release)
 - [Trade-offs](#trade-offs)
 - [Scale, latency and availability (design intent)](#scale-latency-and-availability-design-intent)
 
@@ -43,7 +45,7 @@ docker compose up --build
 | Health  | http://localhost:8080/healthz                        |
 | DB      | `postgres://concert:concert@localhost:5432/concert`  |
 
-On startup the server applies the SQL migrations in `server/internal/database/migrations/`. These create the schema and seed one event: VIP 50, Front Row 100, GA 500 tickets. Migrations are tracked in `schema_migrations` and protected by an advisory lock, so several API instances can start at once safely.
+On startup the server applies the SQL migrations in `server/internal/database/migrations/`. These create the schema and seed 65 events: the original *Global Concert 2026* and 64 sample events dated relative to the first start, some sold out or nearly so. Each has VIP 50, Front Row 100 and GA 500 tickets. Migrations are tracked in `schema_migrations` and protected by an advisory lock, so several API instances can start at once safely.
 
 To change ports or credentials, copy `.env.example` to `.env`. To reset all data, run `docker compose down -v`, which deletes the database volume.
 
@@ -70,6 +72,7 @@ Server configuration (environment variables or `server/.env`):
 | `PORT`                 | `8080`   | HTTP port                                                  |
 | `RUN_MIGRATIONS`       | `true`   | Apply migrations on startup                                |
 | `CORS_ALLOWED_ORIGINS` | empty    | Comma-separated origins; only needed for cross-origin calls |
+| `DB_MAX_CONNS`         | `20`     | Upper bound on database connections per instance           |
 
 ## Tests and checks
 
@@ -85,11 +88,13 @@ Unit tests cover:
 
 - validation and its limits;
 - tier prices;
-- request hashing;
+- request hashing, and compatibility with hashes of the first release;
+- email validation;
+- cursors, filters and cache headers;
 - how errors map to HTTP statuses;
 - the HTTP handlers.
 
-The **PostgreSQL integration and concurrency tests** in `internal/store/*_integration_test.go` run only when `TEST_DATABASE_URL` is set; otherwise they are skipped. They need a real database, because a mock cannot reproduce row locks. Each test creates and deletes its own event, so the tests can share a database with the seed data. A separate database is still recommended:
+The **PostgreSQL integration and concurrency tests** in `internal/store/*_integration_test.go` run only when `TEST_DATABASE_URL` is set; otherwise they are skipped. They need a real database, because a mock cannot reproduce row locks. Each test creates and deletes its own events, so the tests can share a database with the seed data. A separate database is still recommended:
 
 ```sh
 # bash
@@ -112,6 +117,7 @@ The concurrency tests:
 | `TestConcurrentBookingsNeverOversell` | 50 simultaneous 1-ticket bookings against 10 tickets: exactly 10 succeed and 40 get `409`; stock ends at 0. |
 | `TestConcurrentMixedQuantitiesConserveInventory` | 30 simultaneous bookings of 1–4 tickets: confirmed quantity + remaining stock always equals the starting stock, and it never goes negative. |
 | `TestConcurrentSameKeyBooksOnce` | 20 simultaneous requests with one `Idempotency-Key`: exactly one booking and one decrement; the other 19 get the identical response, marked as replays. |
+| `TestConcurrentSeveralTiersConserveInventory` | Bookings with overlapping tiers, listed in opposite orders: no deadlock, no oversell, and every tier adds up. |
 
 ### Frontend
 
@@ -124,18 +130,57 @@ npm run build   # type-check + production build
 
 The tests cover:
 
-- tier and price rendering, and sold-out tiers;
-- quantity validation;
-- disabling the form while a booking is in flight;
+- the booking form: quantity limits, the running total, email validation and sold-out tiers;
 - the confirmation, payment-declined, insufficient-inventory and network-error states;
-- the idempotency-key lifecycle: a retry reuses the key, and a new attempt gets a new key.
+- the idempotency-key lifecycle, including a retry after leaving the page;
+- routing, "page not found" and load errors;
+- lazy loading, search, and returning to the list.
+
+### Load checks
+
+[`server/cmd/loadtest`](server/cmd/loadtest/main.go) measures latency at 50 concurrent requests and checks for overselling across instances. **It books tickets**, so use a throwaway database; it refuses to run without the test data.
+
+```sh
+# bash, from server/
+createdb -h localhost -U concert concert_load
+export LOAD_DATABASE_URL="postgres://concert:concert@localhost:5432/concert_load?sslmode=disable"
+DATABASE_URL="$LOAD_DATABASE_URL" PORT=8101 go run ./cmd/api &   # applies the migrations
+DATABASE_URL="$LOAD_DATABASE_URL" PORT=8102 go run ./cmd/api &
+# once both are listening:
+psql "$LOAD_DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/seed_load.sql
+go run ./cmd/loadtest -urls http://localhost:8101,http://localhost:8102
+```
+
+Results on 12 December 2026 with 10,001 extra events, two API instances and 2,000 requests per scenario. The load tool, both instances and PostgreSQL 16 all ran on one Windows laptop, so read these as a guard against regressions, not as production capacity.
+
+| Scenario | p95 | Limit |
+|----------|-----|-------|
+| Event list, first page | 131 ms | 200 ms |
+| Event list, deeper pages | 36 ms | 200 ms |
+| Name search | 135 ms | 200 ms |
+| Event detail | 6 ms | 200 ms |
+| Booking, spread over events | 46 ms | 500 ms |
+| Booking, all on one event | 166 ms | 500 ms |
+
+The oversell check asked for far more seats than one event had: every tier added up, nothing went negative and there were no deadlocks. `EXPLAIN` showed index use for the list, a deep cursor page, name search and event detail.
 
 ### Manual smoke test
 
 1. Run `docker compose up --build` and open http://localhost:3000.
-2. Book 2 VIP tickets. A confirmation appears, and VIP shows 48 of 50 left.
-3. Tick **Simulate payment failure (demo)** and book. "Payment declined" appears, and availability is unchanged.
-4. Ask for more tickets than remain, for example via the API with curl. You get a `409` and nothing is booked.
+2. Scroll down until "You have reached the end of the list.", then search for `copper sky`.
+3. Open an event and book 5 VIP and 3 Front Row. The confirmation shows $650 and your email, and availability drops.
+4. Tick **Simulate payment failure (demo)** and book. "Payment declined" appears, and availability is unchanged.
+5. Go back. The search, the loaded events and the scroll position are as you left them.
+6. Open http://localhost:3000/abc. "Page not found" appears.
+7. Run `docker compose stop db` with a booking page open and book. Nothing is shown as confirmed. Run `docker compose start db` and use the **Retry** button under the booking form.
+
+## Pages
+
+| Path | Page |
+|------|------|
+| `/` (`?q=&date=`) | Event list and search. More events load as you scroll. |
+| `/events/:eventId` | Booking page |
+| `/404` and anything else | Page not found. This is decided in the browser; nginx answers `200`. |
 
 ## API
 
@@ -147,11 +192,45 @@ All responses are JSON. Errors always have this shape:
 
 ### `GET /api/events`
 
-Returns each event with its tiers, prices in integer cents, and current availability. Availability is a snapshot; the booking request makes the final check.
+Upcoming events, soonest first.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `limit` | Page size, 1–50, default 20 |
+| `cursor` | `nextCursor` of the previous page. It belongs to one set of filters. |
+| `q` | Case-insensitive part of the event name, up to 100 characters |
+| `startsFrom`, `startsBefore` | RFC 3339 instants: inclusive and exclusive bounds on the start time |
 
 ```sh
-curl http://localhost:8080/api/events
+curl "http://localhost:8080/api/events?limit=1&q=copper"
 ```
+
+```json
+{
+  "events": [{
+    "id": "…", "name": "Copper Sky Tour 1", "venue": "…", "startsAt": "…",
+    "minPriceCents": 1000, "availability": "available",
+    "tiers": ["…"]
+  }],
+  "nextCursor": "opaque string, or null on the last page"
+}
+```
+
+`availability` is `available`, `few_left` (10% or less of all seats remain) or `sold_out`. `tiers` is there for clients of the first release.
+
+### `GET /api/events/{id}`
+
+Returns `{ "event": … }` with the tiers, prices in integer cents and current quantities. Past events are returned too. An unknown or malformed ID is `404 EVENT_NOT_FOUND`.
+
+Availability in both responses is a snapshot; the booking request makes the final check.
+
+| Endpoint | `Cache-Control` |
+|----------|-----------------|
+| List | `public, max-age=15, stale-while-revalidate=30, stale-if-error=300` |
+| Detail | `public, max-age=0, s-maxage=2` |
+| Errors | `no-store` |
+
+Both reads have a 2 s database deadline.
 
 ### `POST /api/bookings`
 
@@ -159,31 +238,39 @@ curl http://localhost:8080/api/events
 curl -i http://localhost:8080/api/bookings \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: 9f1c2d1e-0000-4000-8000-000000000001' \
-  -d '{"eventId":"4b7f6c1e-8a1d-4c55-9f0e-2a6f3c1d9e10","tier":"VIP","quantity":2,"mockUserId":"demo-user","simulatePaymentFailure":false}'
+  -d '{"eventId":"4b7f6c1e-8a1d-4c55-9f0e-2a6f3c1d9e10","items":[{"tier":"VIP","quantity":5},{"tier":"FRONT_ROW","quantity":3}],"mockUserId":"demo-user","email":"fan@example.com","simulatePaymentFailure":false}'
 ```
 
 ```json
 {
   "booking": {
-    "id": "…", "eventId": "4b7f6c1e-8a1d-4c55-9f0e-2a6f3c1d9e10", "tier": "VIP",
-    "quantity": 2, "unitPriceCents": 10000, "totalPriceCents": 20000,
-    "status": "confirmed", "createdAt": "2026-12-11T10:00:00Z"
+    "id": "…", "eventId": "4b7f6c1e-8a1d-4c55-9f0e-2a6f3c1d9e10",
+    "items": [
+      { "tier": "VIP", "quantity": 5, "unitPriceCents": 10000, "lineTotalCents": 50000 },
+      { "tier": "FRONT_ROW", "quantity": 3, "unitPriceCents": 5000, "lineTotalCents": 15000 }
+    ],
+    "totalPriceCents": 65000, "status": "confirmed", "createdAt": "…"
   }
 }
 ```
 
-The server ignores any price the client sends; the total always comes from the database price. `simulatePaymentFailure` is a demo control only.
+- `items` holds 1–3 distinct tiers, each at least 1, at most 10 tickets in total.
+- `email` is one plain address. It is stored with the booking, never logged and not echoed back. No confirmation email is sent.
+- The server ignores any price the client sends; totals always come from the database. `simulatePaymentFailure` is a demo control only.
+- For clients of the first release, `tier` and `quantity` are still accepted in place of `items`, and `email` may be left out. **Only the new web app enforces the email until that support is removed.**
 
-| HTTP | Code                                                  | When                                                               |
-|------|-------------------------------------------------------|--------------------------------------------------------------------|
-| 201  | —                                                     | Booking confirmed.                                                 |
-| 400  | `INVALID_REQUEST`                                     | Malformed JSON, unknown tier, quantity not 1–10, bad `mockUserId`.  |
-| 400  | `MISSING_IDEMPOTENCY_KEY` / `INVALID_IDEMPOTENCY_KEY` | Header missing, or not 1–255 printable ASCII characters.           |
-| 402  | `PAYMENT_FAILED`                                      | Simulated decline. The body also contains the `payment_failed` booking. No tickets are consumed. |
-| 404  | `EVENT_NOT_FOUND`                                     | Unknown event, or the event has no such tier.                      |
-| 409  | `INSUFFICIENT_INVENTORY`                              | Fewer tickets left than requested. Nothing is booked.              |
-| 422  | `IDEMPOTENCY_KEY_REUSED`                              | Same key (for this `mockUserId`) sent with different booking details. |
-| 500  | `INTERNAL_ERROR`                                      | Unexpected error. Nothing was committed.                           |
+| HTTP | Code | When |
+|------|------|------|
+| 201 | — | Booking confirmed. |
+| 400 | `INVALID_REQUEST` | Malformed JSON, or bad items, email or `mockUserId`. Sending both `tier` and `items`. |
+| 400 | `MISSING_IDEMPOTENCY_KEY` / `INVALID_IDEMPOTENCY_KEY` | Header missing, or not 1–255 printable ASCII characters. |
+| 402 | `PAYMENT_FAILED` | Simulated decline. The body also contains the `payment_failed` booking. No tickets are consumed. |
+| 404 | `EVENT_NOT_FOUND` | Unknown event, or the event has no such tier. |
+| 409 | `INSUFFICIENT_INVENTORY` | A tier has too few tickets. `error.details` lists every short tier. Nothing is booked. |
+| 409 | `EVENT_CLOSED` | The event has started. |
+| 422 | `IDEMPOTENCY_KEY_REUSED` | Same key (for this `mockUserId`) sent with different booking details. |
+| 500 | `INTERNAL_ERROR` | Unexpected error. The client cannot tell whether it committed, so retry with the same key. |
+| 503 | `SERVICE_BUSY` | Waited more than 3 s for a lock. Nothing is booked; retry with the same key (`Retry-After`). |
 
 Sending the same request again with the same key returns the **original** status and body (`201` or `402`), plus the header `Idempotent-Replayed: true`.
 
@@ -192,18 +279,18 @@ Sending the same request again with the same key returns the **original** status
 PostgreSQL is the only authority for inventory; there are no in-memory locks or caches. Each booking runs in one transaction, implemented in [`server/internal/store/bookings.go`](server/internal/store/bookings.go):
 
 1. Claim the idempotency key: `INSERT … ON CONFLICT DO NOTHING` on the primary key `(mock_user_id, idempotency_key)`.
-2. Lock the tier's inventory row with `SELECT … FOR UPDATE`. Every other booking for that event and tier now waits until this transaction ends.
-3. While holding the lock, check that `available_quantity >= quantity`. If not, roll back and return `409`. Bookings are **all-or-nothing**.
+2. Lock the inventory rows of all requested tiers with one `SELECT … ORDER BY tier FOR UPDATE`. Other bookings for those tiers wait until this transaction ends, for at most 3 s.
+3. While holding the locks, check every tier. If any is short, roll back and return `409`. Bookings are **all-or-nothing** across tiers.
 4. Simulate the payment in-process (no network call while the lock is held).
 5. On success, decrement the inventory and insert a `confirmed` booking. On a decline, insert a `payment_failed` booking and leave inventory untouched.
 6. Store the response on the idempotency record, then **commit**. Only after the commit does the API respond.
 
-Because the check and the decrement happen under the same row lock, two requests can never both see the same "last ticket". Every early return rolls back the whole transaction, so inventory is never partially updated. A `CHECK (available_quantity >= 0)` constraint is a second line of defence. Each transaction locks at most one inventory row, so lock-ordering deadlocks cannot happen. The default `READ COMMITTED` isolation level is sufficient, because the lock makes each waiting transaction re-read the committed quantity.
+Because the checks and decrements happen under the same row locks, two requests can never both see the same "last ticket". Every early return rolls back the whole transaction, so inventory is never partially updated. A `CHECK (available_quantity >= 0)` constraint is a second line of defence. Every transaction locks tiers in the same order, so two bookings cannot deadlock each other. The default `READ COMMITTED` isolation level is sufficient, because the lock makes each waiting transaction re-read the committed quantity.
 
 ## Idempotency
 
 - The client sends an `Idempotency-Key` header with each booking attempt. Keys are scoped per `mockUserId`.
-- The server stores a SHA-256 hash of the booking details (`eventId`, `tier`, `quantity`, `simulatePaymentFailure`) together with the final response.
+- The server stores a SHA-256 hash of the booking details (`eventId`, the tiers and quantities in any order, `simulatePaymentFailure` and the email) together with the final response.
   - Same key and same details: the stored response is returned, and nothing new is written.
   - Same key and different details: the server returns `422`.
 - If two requests with the same key arrive at the same time, the second one's `INSERT` blocks on the primary key until the first transaction finishes. It then sees the stored response, so there is no visible "in progress" state.
@@ -211,7 +298,8 @@ Because the check and the decrement happen under the same row lock, two requests
 - The frontend ([`app/src/hooks/useBooking.ts`](app/src/hooks/useBooking.ts)):
   - creates a key when the user submits;
   - reuses it **only** for a retry after a network error, timeout or `5xx`, when the outcome is unknown;
-  - creates a new key after any definite answer, or when the tier, quantity or toggle changes.
+  - creates a new key after any definite answer, or when the quantities, email or toggle change;
+  - keeps an unresolved attempt in `sessionStorage`, so leaving the page and coming back offers a retry with the same key.
 
   The demo `mockUserId` is stored in `localStorage`. It is not authentication.
 
@@ -220,10 +308,14 @@ Because the check and the decrement happen under the same row lock, two requests
 ```text
 app/                         React + TS (Vite); nginx serves the build in Docker and proxies /api
   src/api/                   typed API client (createBooking never throws; returns an outcome)
-  src/hooks/                 useEvents, useBooking (idempotency keys), useMockUserId
-  src/components/            TierSelector, BookingForm, BookingResult, EventBooking
+  src/router/                small History API router
+  src/pages/                 home, booking and not-found pages
+  src/hooks/                 event list, one event, booking (idempotency keys), mock user ID
+  src/components/            search, event list, booking form and result
 server/
   cmd/api/                   entrypoint, graceful shutdown
+  cmd/loadtest/              load and oversell checks
+  scripts/                   load-test data
   internal/booking/          domain: tiers, validation, request hash, payment simulator, errors
   internal/store/            PostgreSQL access: catalog + transactional booking (+ integration tests)
   internal/httpapi/          routes, handlers, middleware
@@ -231,10 +323,20 @@ server/
 docker-compose.yml           db + server + app
 ```
 
+## Upgrading from the first release
+
+1. Deploy the API first. It applies the migrations, which backfill `booking_items` for existing bookings, and still serves the old web app.
+2. Deploy the web app.
+3. Once no old instances or clients remain (a later release): re-run the backfill, drop `bookings.tier`, `quantity` and `unit_price_cents`, remove the old request, response and list fields, and make `email` required.
+
+Between steps 1 and 2 the old web app re-reads the now cacheable list after a booking, so it can show availability from before the booking for up to about 45 s. Bookings are still checked against the database.
+
 ## Trade-offs
 
 - **PostgreSQL row lock rather than a distributed lock.** It is durable and simple, and needs no extra lock service.
 - **One inventory row per event and tier.** This is easy to reason about, but a very popular tier becomes a "hot row" that every booking waits on. If that becomes a bottleneck, the tier can be split into N inventory buckets and bookings spread across them.
+- **The event list may be slightly stale.** It is cached briefly, and the web app keeps loaded events while you visit a booking page. The booking page always reads fresh numbers.
+- **A hand-written router and data hooks rather than libraries**, to avoid new dependencies for three routes and two reads.
 - **All-or-nothing bookings rather than partial fulfilment.** The result is simpler for users and for the code.
 - **Synchronous booking with a local payment simulation.** A real payment provider should not be called while holding a lock. The production design is: reserve inventory with an expiry, charge the card outside the transaction, then confirm or release the reservation through an idempotent state machine.
 - **One write authority per event rather than active-active writes.** A distant user may see more latency, but regional copies decrementing stock independently would oversell.
@@ -244,12 +346,12 @@ docker-compose.yml           db + server + app
 
 ## Scale, latency and availability (design intent)
 
-> These are production design directions. The local implementation is not deployed this way, and these numbers have not been measured.
+> These are production design directions. The local implementation is not deployed this way, and these production numbers have not been measured; see [Load checks](#load-checks) for local figures.
 
 **About 1,000,000 daily active users and 50,000 peak concurrent users**
 
 - Serve the static React build from a global CDN.
-- Cache `GET /api/events` at the edge or in a regional cache with a short TTL. Cached quantities are only a hint; the booking request makes the real check.
+- Cache the catalog reads at the edge or in a regional cache; the API already sends `Cache-Control` headers for it. Cached quantities are only a hint; the booking request makes the real check.
 - Run stateless Go API instances behind regional load balancers. Scale on request rate, CPU, and database connection pressure.
 - Pool database connections (`pgxpool`, PgBouncer), set request timeouts, and use admission control so PostgreSQL never sees one connection per user.
 - Partition inventory ownership by event. Serve reads from replicas and caches, separately from booking writes.
@@ -257,7 +359,7 @@ docker-compose.yml           db + server + app
 
 **p95 booking latency under 500 ms**
 
-- Keep the booking transaction short: one indexed lock, one update, two inserts, and no external calls.
+- Keep the booking transaction short: one indexed lock query, a few single-row writes, and no external calls.
 - Place the API near the event's write region, and minimise synchronous network hops.
 - Monitor lock wait time, pool saturation and query latency, and load-test p50/p95/p99. Distant users pay network latency, because strong consistency requires reaching the event's write authority.
 

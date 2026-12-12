@@ -3,11 +3,15 @@ import type {
   Booking,
   BookingOutcome,
   BookingRequest,
+  ConcertEvent,
   EventsResponse,
 } from './types'
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
 const BOOKING_TIMEOUT_MS = 10_000
+const READ_TIMEOUT_MS = 8_000
+const READ_RETRIES = 2
+const RETRY_BASE_MS = 200
 
 export class ApiError extends Error {
   readonly status: number
@@ -21,18 +25,42 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
-  })
-
-  const body: unknown = await res.json().catch(() => null)
-  if (!res.ok) {
-    const err = (body as ApiErrorBody | null)?.error
-    throw new ApiError(res.status, err?.code ?? 'UNKNOWN_ERROR', err?.message ?? res.statusText)
+async function getOnce<T>(path: string, signal?: AbortSignal): Promise<T> {
+  // An abort during the retry delay would otherwise go unnoticed.
+  signal?.throwIfAborted()
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  signal?.addEventListener('abort', abort)
+  const timer = setTimeout(abort, READ_TIMEOUT_MS)
+  try {
+    const res = await fetch(`${BASE_URL}${path}`, { signal: controller.signal })
+    const body: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      const err = (body as ApiErrorBody | null)?.error
+      throw new ApiError(res.status, err?.code ?? 'UNKNOWN_ERROR', err?.message ?? res.statusText)
+    }
+    return body as T
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
   }
-  return body as T
+}
+
+/**
+ * Reads are safe to repeat, so a network error, timeout or 5xx is retried twice
+ * with exponential backoff and jitter. A 4xx is an answer and is not retried.
+ */
+async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await getOnce<T>(path, signal)
+    } catch (err) {
+      const answered = err instanceof ApiError && err.status < 500
+      if (answered || signal?.aborted || attempt === READ_RETRIES) throw err
+      const delay = RETRY_BASE_MS * 2 ** attempt * (0.5 + Math.random() / 2)
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
 }
 
 /**
@@ -102,6 +130,12 @@ async function createBooking(
 }
 
 export const api = {
-  listEvents: () => request<EventsResponse>('/api/events'),
+  /** A page of upcoming events. `params` holds the filters and the cursor. */
+  listEvents: (params?: URLSearchParams, signal?: AbortSignal) => {
+    const query = params?.toString()
+    return get<EventsResponse>(query ? `/api/events?${query}` : '/api/events', signal)
+  },
+  getEvent: (id: string, signal?: AbortSignal) =>
+    get<{ event: ConcertEvent }>(`/api/events/${encodeURIComponent(id)}`, signal),
   createBooking,
 }

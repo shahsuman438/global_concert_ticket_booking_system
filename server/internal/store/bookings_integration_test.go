@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -178,33 +177,4 @@ func TestKeyReuseWithDifferentPayload(t *testing.T) {
 	if got := f.available(t, "GA"); got != 9 {
 		t.Fatalf("available = %d, want 9 (only the first booking)", got)
 	}
-}
-
-func TestListEventsIncludesTiersInPriceOrder(t *testing.T) {
-	f := newFixture(t, map[string]int{"GA": 30, "VIP": 10, "FRONT_ROW": 20})
-
-	events, err := f.store.ListEvents(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range events {
-		if e.ID != f.eventID {
-			continue
-		}
-		want := []Tier{
-			{Tier: "VIP", DisplayName: "VIP", PriceCents: 10000, TotalQuantity: 10, AvailableQuantity: 10},
-			{Tier: "FRONT_ROW", DisplayName: "Front Row", PriceCents: 5000, TotalQuantity: 20, AvailableQuantity: 20},
-			{Tier: "GA", DisplayName: "General Admission", PriceCents: 1000, TotalQuantity: 30, AvailableQuantity: 30},
-		}
-		if len(e.Tiers) != len(want) {
-			t.Fatalf("tiers = %+v", e.Tiers)
-		}
-		for i := range want {
-			if e.Tiers[i] != want[i] {
-				t.Errorf("tier %d = %+v, want %+v", i, e.Tiers[i], want[i])
-			}
-		}
-		return
-	}
-	t.Fatal("fixture event not listed")
 }

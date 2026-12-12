@@ -15,7 +15,7 @@ const maxBookingBodyBytes = 1 << 20 // 1 MiB
 func (h *handlers) createBooking(w http.ResponseWriter, r *http.Request) {
 	var req booking.Request
 	if err := decodeJSON(w, r, &req); err != nil {
-		writeDomainError(w, booking.InvalidRequest("Request body must be a JSON object with eventId, tier, quantity (integer) and mockUserId."))
+		writeDomainError(w, booking.InvalidRequest("Request body must be a JSON object with eventId, items (tier and integer quantity), mockUserId and email."))
 		return
 	}
 	req.IdempotencyKey = r.Header.Get("Idempotency-Key")
@@ -64,5 +64,8 @@ func (h *handlers) writeErr(w http.ResponseWriter, err error) {
 }
 
 func writeDomainError(w http.ResponseWriter, e *booking.Error) {
-	writeError(w, e.Status, e.Code, e.Message)
+	if e.Status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "1")
+	}
+	writeErrorDetail(w, e.Status, errorDetail{Code: e.Code, Message: e.Message, Details: e.Details})
 }

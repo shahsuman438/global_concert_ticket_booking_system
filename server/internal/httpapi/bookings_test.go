@@ -133,7 +133,7 @@ func TestCreateBookingMapsDomainErrors(t *testing.T) {
 		code   string
 	}{
 		{booking.ErrEventNotFound, http.StatusNotFound, booking.CodeEventNotFound},
-		{booking.InsufficientInventory("VIP", 1), http.StatusConflict, booking.CodeInsufficientInventory},
+		{booking.InsufficientInventory(booking.Shortage{Tier: "VIP", Available: 1}), http.StatusConflict, booking.CodeInsufficientInventory},
 		{booking.ErrIdempotencyKeyReused, http.StatusUnprocessableEntity, booking.CodeIdempotencyKeyReused},
 		{errors.New("connection reset"), http.StatusInternalServerError, booking.CodeInternal},
 	}

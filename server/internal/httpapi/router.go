@@ -18,7 +18,9 @@ type Pinger interface {
 
 // EventLister reads the event catalog.
 type EventLister interface {
-	ListEvents(ctx context.Context) ([]store.Event, error)
+	// ListEvents returns a page of future events and whether more follow.
+	ListEvents(ctx context.Context, f store.EventFilter) ([]store.EventSummary, bool, error)
+	GetEvent(ctx context.Context, id string) (store.Event, error)
 }
 
 // Booker runs a booking attempt. The request is normalized and validated.
@@ -46,6 +48,7 @@ func NewRouter(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.health)
 	mux.HandleFunc("GET /api/events", h.listEvents)
+	mux.HandleFunc("GET /api/events/{id}", h.getEvent)
 	mux.HandleFunc("POST /api/bookings", h.createBooking)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -63,14 +66,4 @@ func (h *handlers) health(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-}
-
-func (h *handlers) listEvents(w http.ResponseWriter, r *http.Request) {
-	events, err := h.Events.ListEvents(r.Context())
-	if err != nil {
-		h.Logger.Error("list events", "error", err)
-		writeError(w, http.StatusInternalServerError, booking.CodeInternal, "could not load events")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events})
 }

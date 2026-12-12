@@ -129,7 +129,9 @@ func TestErrorStatusMapping(t *testing.T) {
 		{InvalidRequest("x"), http.StatusBadRequest},
 		{ErrEventNotFound, http.StatusNotFound},
 		{ErrInsufficientInventory, http.StatusConflict},
-		{InsufficientInventory("VIP", 1), http.StatusConflict},
+		{InsufficientInventory(Shortage{"VIP", 1}), http.StatusConflict},
+		{ErrEventClosed, http.StatusConflict},
+		{ErrServiceBusy, http.StatusServiceUnavailable},
 		{ErrIdempotencyKeyReused, http.StatusUnprocessableEntity},
 	}
 	for _, tc := range cases {
@@ -137,7 +139,7 @@ func TestErrorStatusMapping(t *testing.T) {
 			t.Errorf("%s: status %d, want %d", tc.err.Code, tc.err.Status, tc.want)
 		}
 	}
-	if !errors.Is(InsufficientInventory("GA", 0), ErrInsufficientInventory) {
+	if !errors.Is(InsufficientInventory(Shortage{"GA", 0}), ErrInsufficientInventory) {
 		t.Error("InsufficientInventory should match ErrInsufficientInventory")
 	}
 }
@@ -149,7 +151,7 @@ func TestInsufficientInventoryMessage(t *testing.T) {
 		3: "Only 3 General Admission tickets remain.",
 	}
 	for n, want := range cases {
-		if got := InsufficientInventory("GA", n).Message; got != want {
+		if got := InsufficientInventory(Shortage{"GA", n}).Message; got != want {
 			t.Errorf("available=%d: got %q, want %q", n, got, want)
 		}
 	}
