@@ -14,6 +14,7 @@ docker compose up --build
 go run ./cmd/api
 go vet ./...
 go test ./...
+go generate ./cmd/api   # rebuild Swagger docs (server/docs) after changing handler comments or API types
 go test ./tests/booking -run TestConcurrentSameKeyBooksOnce -v   # one test
 go run ./cmd/loadtest -urls …   # books tickets: throwaway DB with scripts/seed_load.sql only (see README)
 
@@ -37,9 +38,10 @@ npm run build        # type-check + production build
 | Path | Contents |
 |------|----------|
 | `server/cmd/api` | Entrypoint and dependency wiring |
+| `server/docs` | Generated Swagger description, served at `/swagger/`; do not edit by hand |
 | `server/internal/booking` | Bookings: `controller.go`, `service.go` (the transaction's steps), `repository.go` (its SQL), `data.go` (models and interfaces) |
 | `server/internal/event` | Event catalog, with the same four files |
-| `server/internal/common` | Domain errors, response writers, generic `Create`/`Get`/`GetBy` handlers |
+| `server/internal/common` | Domain errors, response writers, route registration, generic `Create`/`Get`/`GetBy` handlers |
 | `server/internal/tier` | Ticket tiers |
 | `server/internal/tasks` | PostgreSQL task queue and the worker (`startProcessingTask`) |
 | `server/internal/notification` | Confirmation email handler and simulated sender |

@@ -36,6 +36,10 @@ type eventList struct {
 	NextCursor *string   `json:"nextCursor"`
 }
 
+type eventBody struct {
+	Event Event `json:"event"`
+}
+
 // cursor marks where the next page starts. It is opaque to clients, and holds
 // all paging state so that any API instance can serve any page.
 type cursor struct {
@@ -58,7 +62,29 @@ func NewController(s Service, logger *slog.Logger) *Controller {
 
 // Register adds the catalog routes to mux.
 func (c *Controller) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/events", common.Get(common.Endpoint[Filter, listing]{
+	routes := common.Routes(mux)
+	routes.Get("/api/events", c.listEvents())
+	routes.Get("/api/events/{id}", c.getEvent())
+}
+
+// listEvents godoc
+//
+//	@Summary		List upcoming events
+//	@Description	Soonest first. Cacheable, so availability may be slightly stale.
+//	@Tags			events
+//	@Produce		json
+//	@Param			limit			query		int		false	"Page size"	minimum(1)	maximum(50)	default(20)
+//	@Param			cursor			query		string	false	"nextCursor of the previous page; belongs to one set of filters"
+//	@Param			q				query		string	false	"Case-insensitive part of the event name"	maxlength(100)
+//	@Param			startsFrom		query		string	false	"Inclusive lower bound on the start time (RFC 3339)"	format(date-time)
+//	@Param			startsBefore	query		string	false	"Exclusive upper bound on the start time (RFC 3339)"	format(date-time)
+//	@Success		200				{object}	eventList
+//	@Header			200				{string}	Cache-Control	"How long the page may be cached"
+//	@Failure		400				{object}	common.errorBody	"INVALID_REQUEST"
+//	@Failure		500				{object}	common.errorBody	"INTERNAL_ERROR"
+//	@Router			/api/events [get]
+func (c *Controller) listEvents() http.HandlerFunc {
+	return common.Get(common.Endpoint[Filter, listing]{
 		Decode: func(_ http.ResponseWriter, r *http.Request) (Filter, error) {
 			return parseFilter(r.URL.Query())
 		},
@@ -71,8 +97,23 @@ func (c *Controller) Register(mux *http.ServeMux) {
 		Logger:         c.logger,
 		LogMessage:     "list events",
 		FailureMessage: "could not load events",
-	}))
-	mux.HandleFunc("GET /api/events/{id}", common.GetBy(common.Endpoint[string, Event]{
+	})
+}
+
+// getEvent godoc
+//
+//	@Summary		Get one event
+//	@Description	Tiers with prices in integer cents and remaining quantities. Past events are returned too.
+//	@Tags			events
+//	@Produce		json
+//	@Param			id	path		string	true	"Event ID"	format(uuid)
+//	@Success		200	{object}	eventBody
+//	@Header			200	{string}	Cache-Control	"How long the event may be cached"
+//	@Failure		404	{object}	common.errorBody	"EVENT_NOT_FOUND"
+//	@Failure		500	{object}	common.errorBody	"INTERNAL_ERROR"
+//	@Router			/api/events/{id} [get]
+func (c *Controller) getEvent() http.HandlerFunc {
+	return common.GetBy(common.Endpoint[string, Event]{
 		Decode:         parseID,
 		Call:           c.service.Get,
 		Respond:        writeEvent,
@@ -80,7 +121,7 @@ func (c *Controller) Register(mux *http.ServeMux) {
 		Logger:         c.logger,
 		LogMessage:     "get event",
 		FailureMessage: "could not load the event",
-	}))
+	})
 }
 
 // listing is a page together with the search it belongs to, which the next
@@ -107,7 +148,7 @@ func writeList(w http.ResponseWriter, l listing) {
 
 func writeEvent(w http.ResponseWriter, e Event) {
 	w.Header().Set("Cache-Control", detailCacheControl)
-	common.WriteJSON(w, http.StatusOK, map[string]any{"event": e})
+	common.WriteJSON(w, http.StatusOK, eventBody{Event: e})
 }
 
 func parseID(_ http.ResponseWriter, r *http.Request) (string, error) {

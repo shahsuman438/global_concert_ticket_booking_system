@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"time"
 
+	httpSwagger "github.com/swaggo/http-swagger/v2"
+
+	_ "concert-booking/server/docs" // registers the generated API description
 	"concert-booking/server/internal/common"
 )
 
@@ -28,6 +31,10 @@ type Deps struct {
 	CORSOrigins []string
 }
 
+type healthBody struct {
+	Status string `json:"status"`
+}
+
 type handlers struct {
 	Deps
 }
@@ -38,6 +45,7 @@ func NewRouter(d Deps) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.health)
+	mux.Handle("GET /swagger/", httpSwagger.WrapHandler)
 	for _, c := range d.Controllers {
 		c.Register(mux)
 	}
@@ -49,12 +57,20 @@ func NewRouter(d Deps) http.Handler {
 	return recoverer(d.Logger, requestLogger(d.Logger, cors(d.CORSOrigins, mux)))
 }
 
+// health godoc
+//
+//	@Summary	Health check, including the database
+//	@Tags		health
+//	@Produce	json
+//	@Success	200	{object}	healthBody	"status: ok"
+//	@Failure	503	{object}	healthBody	"status: unavailable"
+//	@Router		/healthz [get]
 func (h *handlers) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := h.DB.Ping(ctx); err != nil {
-		common.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+		common.WriteJSON(w, http.StatusServiceUnavailable, healthBody{Status: "unavailable"})
 		return
 	}
-	common.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	common.WriteJSON(w, http.StatusOK, healthBody{Status: "ok"})
 }

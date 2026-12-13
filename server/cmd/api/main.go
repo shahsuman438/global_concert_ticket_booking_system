@@ -1,5 +1,16 @@
 // Command api runs the concert ticket booking HTTP API.
+//
+// The general API information below, and the comments above each handler, are
+// what swag builds server/docs from. Run "go generate ./cmd/api" after changing
+// them.
+//
+//	@title			Global Concert Ticket Booking API
+//	@version		1.0
+//	@description	Browse concerts and book tickets. Errors are {"error":{"code","message"}}; an unexpected one is 500 INTERNAL_ERROR.
+//	@BasePath		/
 package main
+
+//go:generate go run github.com/swaggo/swag/cmd/swag@v1.16.4 init -d ../.. -g cmd/api/main.go -o ../../docs --outputTypes go,json
 
 import (
 	"context"
