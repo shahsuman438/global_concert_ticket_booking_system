@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { ChunkErrorBoundary } from './components/ChunkErrorBoundary'
+import { ROUTES } from './constants'
 import { useEventList } from './hooks/useEventList'
 import { useMockUserId } from './hooks/useMockUserId'
 import { HomePage } from './pages/HomePage'
@@ -14,15 +15,17 @@ export default function App() {
   const mockUserId = useMockUserId()
   const route = matchRoute(usePathname())
   const search = parseSearch(useQueryString())
-  const list = useEventList(search, route.page === 'home')
+  // Held here, above the pages, so the loaded list survives a visit to an event.
+  const eventList = useEventList(search, route.page === 'home')
 
+  // Replace, so Back does not return to a URL that does not exist.
   useEffect(() => {
-    if (route.page === 'unknown') navigate('/404', { replace: true })
+    if (route.page === 'unknown') navigate(ROUTES.notFound, { replace: true })
   }, [route.page])
 
   return (
     <main className="container">
-      {route.page === 'home' && <HomePage search={search} list={list} />}
+      {route.page === 'home' && <HomePage search={search} eventList={eventList} />}
 
       {route.page === 'event' && (
         <ChunkErrorBoundary key={route.eventId}>

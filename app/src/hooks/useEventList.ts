@@ -5,80 +5,108 @@ import { searchParams, type Search } from '../search'
 
 export interface EventListState {
   events: EventSummary[]
-  loading: boolean
+  isLoading: boolean
   /** Why the latest page failed to load, or null. */
   error: string | null
   /** True once the last page has been loaded. */
-  done: boolean
+  isComplete: boolean
   /** Loads the next page, or retries the one that failed. */
   loadMore: () => Promise<void>
 }
 
-/** The paging state of one search. A new search gets a new one. */
+/**
+ * The paging state of one search. A new search gets a new pager, and an answer
+ * that arrives for an old pager is dropped.
+ */
 interface Pager {
+  /** The search's API parameters as a string: equal keys mean the same search. */
   key: string
   params: URLSearchParams
+  /** Where the next page starts; null for the first page. */
   cursor: string | null
-  busy: boolean
-  done: boolean
+  isBusy: boolean
+  isComplete: boolean
+  /** Cancels the pager's requests when the search changes. */
   controller: AbortController
 }
 
-type Loaded = Omit<EventListState, 'loadMore'>
+type ListData = Omit<EventListState, 'loadMore'>
 
-const empty: Loaded = { events: [], loading: true, error: null, done: false }
+const initialData: ListData = { events: [], isLoading: true, error: null, isComplete: false }
+
+function createPager(key: string): Pager {
+  return {
+    key,
+    params: new URLSearchParams(key),
+    cursor: null,
+    isBusy: false,
+    isComplete: false,
+    controller: new AbortController(),
+  }
+}
 
 /**
- * Upcoming events matching a search, loaded a page at a time. It is held above
- * the pages so that the loaded events survive a visit to a booking page, and it
- * fetches nothing while `enabled` is false.
+ * Upcoming events matching a search, loaded a page at a time. It fetches
+ * nothing while `enabled` is false.
  */
 export function useEventList(search: Search, enabled: boolean): EventListState {
-  const params = searchParams(search)
-  const key = params.toString()
-  const [state, setState] = useState({ key, ...empty })
+  const searchKey = searchParams(search).toString()
+  // The data is tagged with its search, so a stale list is never shown for a new one.
+  const [data, setData] = useState({ searchKey, ...initialData })
   const pagerRef = useRef<Pager | null>(null)
 
   const loadMore = useCallback(async () => {
     const pager = pagerRef.current
-    if (!pager || pager.busy || pager.done) return
-    pager.busy = true
-    setState((s) => ({ ...s, loading: true, error: null }))
+    if (!pager || pager.isBusy || pager.isComplete) return
+
+    pager.isBusy = true
+    setData((d) => ({ ...d, isLoading: true, error: null }))
 
     const query = new URLSearchParams(pager.params)
     if (pager.cursor) query.set('cursor', pager.cursor)
+
     try {
       const page = await api.listEvents(query, pager.controller.signal)
-      // A newer search has replaced this one: drop its late answer.
-      if (pagerRef.current !== pager) return
+      const isReplaced = pagerRef.current !== pager
+      if (isReplaced) return
+
       pager.cursor = page.nextCursor
-      pager.done = page.nextCursor === null
-      setState((s) => ({ ...s, events: [...s.events, ...page.events], loading: false, done: pager.done }))
+      pager.isComplete = page.nextCursor === null
+      setData((d) => ({
+        ...d,
+        events: [...d.events, ...page.events],
+        isLoading: false,
+        isComplete: pager.isComplete,
+      }))
     } catch (err) {
-      if (pagerRef.current !== pager) return
+      const isReplaced = pagerRef.current !== pager
+      if (isReplaced) return
+
       const message = err instanceof Error ? err.message : 'Request failed'
-      setState((s) => ({ ...s, loading: false, error: message }))
+      setData((d) => ({ ...d, isLoading: false, error: message }))
     } finally {
-      pager.busy = false
+      pager.isBusy = false
     }
   }, [])
 
+  // Start over whenever the search changes (and the list is in use).
   useEffect(() => {
-    if (!enabled || pagerRef.current?.key === key) return
-    pagerRef.current?.controller.abort()
-    pagerRef.current = {
-      key,
-      params: new URLSearchParams(key),
-      cursor: null,
-      busy: false,
-      done: false,
-      controller: new AbortController(),
-    }
-    setState({ key, ...empty })
-    void loadMore()
-  }, [enabled, key, loadMore])
+    const isSameSearch = pagerRef.current?.key === searchKey
+    if (!enabled || isSameSearch) return
 
-  // Until the effect runs, the state still belongs to the previous search.
-  const current = state.key === key ? state : empty
-  return { events: current.events, loading: current.loading, error: current.error, done: current.done, loadMore }
+    pagerRef.current?.controller.abort()
+    pagerRef.current = createPager(searchKey)
+    setData({ searchKey, ...initialData })
+    void loadMore()
+  }, [enabled, searchKey, loadMore])
+
+  // Until the effect runs, the data still belongs to the previous search.
+  const current = data.searchKey === searchKey ? data : initialData
+  return {
+    events: current.events,
+    isLoading: current.isLoading,
+    error: current.error,
+    isComplete: current.isComplete,
+    loadMore,
+  }
 }

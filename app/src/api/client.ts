@@ -1,18 +1,17 @@
-import type {
-  ApiErrorBody,
-  Booking,
-  BookingOutcome,
-  BookingRequest,
-  ConcertEvent,
-  EventsResponse,
-} from './types'
+import {
+  API_BASE_URL,
+  API_ERROR_CODES,
+  API_PATHS,
+  BOOKING_TIMEOUT_MS,
+  HTTP_HEADERS,
+  HTTP_STATUS,
+  READ_RETRIES,
+  READ_TIMEOUT_MS,
+  RETRY_BASE_DELAY_MS,
+} from '../constants'
+import type { Booking, BookingOutcome, BookingRequest, ConcertEvent, EventsResponse } from './types'
 
-const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? ''
-const BOOKING_TIMEOUT_MS = 10_000
-const READ_TIMEOUT_MS = 8_000
-const READ_RETRIES = 2
-const RETRY_BASE_MS = 200
-
+/** An error response from the API: an HTTP status and the body's error code. */
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -25,20 +24,60 @@ export class ApiError extends Error {
   }
 }
 
+// ─── Reading response bodies ─────────────────────────────────────────────────
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/** The body as JSON, or null if it is empty or not JSON. */
+async function readJson(res: Response): Promise<unknown> {
+  try {
+    return await res.json()
+  } catch {
+    return null
+  }
+}
+
+/** The `{"error": {"code", "message"}}` part of a body, with whatever fields it has. */
+function readErrorDetails(body: unknown): { code?: string; message?: string } {
+  const error = isObject(body) ? body.error : undefined
+  if (!isObject(error)) return {}
+  return {
+    code: typeof error.code === 'string' ? error.code : undefined,
+    message: typeof error.message === 'string' ? error.message : undefined,
+  }
+}
+
+/** The `booking` part of a body, if there is one. */
+function readBooking(body: unknown): Booking | null {
+  if (!isObject(body) || !isObject(body.booking)) return null
+  // Only the server sends this body, and it always sends a whole booking.
+  return body.booking as unknown as Booking
+}
+
+function toApiError(res: Response, body: unknown): ApiError {
+  const { code, message } = readErrorDetails(body)
+  return new ApiError(res.status, code ?? API_ERROR_CODES.unknown, message ?? res.statusText)
+}
+
+// ─── Reads: safe to repeat, so retried ───────────────────────────────────────
+
+/** Sends one GET request, aborted by `signal` or after READ_TIMEOUT_MS. */
 async function getOnce<T>(path: string, signal?: AbortSignal): Promise<T> {
   // An abort during the retry delay would otherwise go unnoticed.
   signal?.throwIfAborted()
+
   const controller = new AbortController()
   const abort = () => controller.abort()
   signal?.addEventListener('abort', abort)
   const timer = setTimeout(abort, READ_TIMEOUT_MS)
+
   try {
-    const res = await fetch(`${BASE_URL}${path}`, { signal: controller.signal })
-    const body: unknown = await res.json().catch(() => null)
-    if (!res.ok) {
-      const err = (body as ApiErrorBody | null)?.error
-      throw new ApiError(res.status, err?.code ?? 'UNKNOWN_ERROR', err?.message ?? res.statusText)
-    }
+    const res = await fetch(`${API_BASE_URL}${path}`, { signal: controller.signal })
+    const body = await readJson(res)
+    if (!res.ok) throw toApiError(res, body)
+    // The response is trusted to match the API's documented shape.
     return body as T
   } finally {
     clearTimeout(timer)
@@ -46,96 +85,113 @@ async function getOnce<T>(path: string, signal?: AbortSignal): Promise<T> {
   }
 }
 
-/**
- * Reads are safe to repeat, so a network error, timeout or 5xx is retried twice
- * with exponential backoff and jitter. A 4xx is an answer and is not retried.
- */
+/** A 4xx is a definitive answer. A network error, timeout or 5xx may pass if tried again. */
+function isWorthRetrying(err: unknown): boolean {
+  return !(err instanceof ApiError && err.status < HTTP_STATUS.firstServerError)
+}
+
+/** Exponential backoff with jitter: about 200 ms, then 400 ms, … */
+function retryDelayMs(attempt: number): number {
+  const jitter = 0.5 + Math.random() / 2
+  return RETRY_BASE_DELAY_MS * 2 ** attempt * jitter
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Sends a GET request, retrying it up to READ_RETRIES times when that may help. */
 async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await getOnce<T>(path, signal)
     } catch (err) {
-      const answered = err instanceof ApiError && err.status < 500
-      if (answered || signal?.aborted || attempt === READ_RETRIES) throw err
-      const delay = RETRY_BASE_MS * 2 ** attempt * (0.5 + Math.random() / 2)
-      await new Promise((resolve) => setTimeout(resolve, delay))
+      const isLastAttempt = attempt === READ_RETRIES
+      if (isLastAttempt || signal?.aborted || !isWorthRetrying(err)) throw err
+      await sleep(retryDelayMs(attempt))
     }
   }
 }
 
+// ─── Bookings: never retried here, and never throw ───────────────────────────
+
+/** Turns the server's answer to a booking into an outcome. */
+function toBookingOutcome(res: Response, body: unknown): BookingOutcome {
+  const replayed = res.headers.get(HTTP_HEADERS.idempotentReplayed) === 'true'
+  const booking = readBooking(body)
+  const error = readErrorDetails(body)
+
+  if (res.status === HTTP_STATUS.created && booking) {
+    return { kind: 'confirmed', booking, replayed }
+  }
+
+  if (res.status === HTTP_STATUS.paymentRequired && booking) {
+    const message = error.message ?? 'The payment was declined.'
+    return { kind: 'payment_failed', booking, message, replayed }
+  }
+
+  const isClientError = res.status >= 400 && res.status < HTTP_STATUS.firstServerError
+  if (isClientError) {
+    return {
+      kind: 'rejected',
+      status: res.status,
+      code: error.code ?? API_ERROR_CODES.unknown,
+      message: error.message ?? res.statusText,
+    }
+  }
+
+  // A 5xx, or a 201 or 402 without a booking: whether it was booked is unknown.
+  return { kind: 'retryable', message: 'The server had a problem processing the booking.' }
+}
+
 /**
- * Sends a booking. Never throws: every result, including network failures,
- * is returned as a BookingOutcome so the caller can decide whether the
+ * Sends a booking. Never throws: every result, including network failures, is
+ * returned as a BookingOutcome, so the caller can decide whether the
  * idempotency key may be reused.
  */
 async function createBooking(
-  req: BookingRequest,
+  request: BookingRequest,
   idempotencyKey: string,
   timeoutMs = BOOKING_TIMEOUT_MS,
 ): Promise<BookingOutcome> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-  let res: Response
   try {
-    res = await fetch(`${BASE_URL}/api/bookings`, {
+    const res = await fetch(`${API_BASE_URL}${API_PATHS.bookings}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-      body: JSON.stringify(req),
+      headers: {
+        [HTTP_HEADERS.contentType]: 'application/json',
+        [HTTP_HEADERS.idempotencyKey]: idempotencyKey,
+      },
+      body: JSON.stringify(request),
       signal: controller.signal,
     })
+    const body = await readJson(res)
+    return toBookingOutcome(res, body)
   } catch {
-    clearTimeout(timer)
-    return {
-      kind: 'retryable',
-      message: controller.signal.aborted
-        ? 'The request timed out.'
-        : 'Could not reach the server. Check your connection.',
-    }
-  }
-
-  let body: unknown
-  try {
-    body = await res.json()
-  } catch {
-    body = null
+    // fetch rejects only when no answer arrived: a network error or the timeout.
+    const message = controller.signal.aborted
+      ? 'The request timed out.'
+      : 'Could not reach the server. Check your connection.'
+    return { kind: 'retryable', message }
   } finally {
     clearTimeout(timer)
   }
-
-  const replayed = res.headers.get('Idempotent-Replayed') === 'true'
-  const err = (body as Partial<ApiErrorBody> | null)?.error
-  const booking = (body as { booking?: Booking } | null)?.booking
-
-  if (res.status === 201 && booking) {
-    return { kind: 'confirmed', booking, replayed }
-  }
-  if (res.status === 402 && booking) {
-    return {
-      kind: 'payment_failed',
-      booking,
-      message: err?.message ?? 'The payment was declined.',
-      replayed,
-    }
-  }
-  if (res.status >= 400 && res.status < 500) {
-    return {
-      kind: 'rejected',
-      status: res.status,
-      code: err?.code ?? 'UNKNOWN_ERROR',
-      message: err?.message ?? res.statusText,
-    }
-  }
-  return { kind: 'retryable', message: 'The server had a problem processing the booking.' }
 }
+
+// ─── Public API ──────────────────────────────────────────────────────────────
 
 export const api = {
   /** A page of upcoming events. `params` holds the filters and the cursor. */
-  listEvents: (params?: URLSearchParams, signal?: AbortSignal) => {
+  listEvents(params?: URLSearchParams, signal?: AbortSignal): Promise<EventsResponse> {
     const query = params?.toString()
-    return get<EventsResponse>(query ? `/api/events?${query}` : '/api/events', signal)
+    const path = query ? `${API_PATHS.events}?${query}` : API_PATHS.events
+    return get<EventsResponse>(path, signal)
   },
-  getEvent: (id: string, signal?: AbortSignal) =>
-    get<{ event: ConcertEvent }>(`/api/events/${encodeURIComponent(id)}`, signal),
+
+  /** One event with its tiers. Throws ApiError with status 404 if it does not exist. */
+  getEvent(id: string, signal?: AbortSignal): Promise<{ event: ConcertEvent }> {
+    return get<{ event: ConcertEvent }>(API_PATHS.event(id), signal)
+  },
+
   createBooking,
 }

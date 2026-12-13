@@ -1,6 +1,37 @@
 import { useSyncExternalStore } from 'react'
+import { ROUTES } from '../constants'
 
-const NAVIGATE = 'app:navigate'
+// ─── Routes ──────────────────────────────────────────────────────────────────
+
+export type Route =
+  | { page: 'home' }
+  | { page: 'event'; eventId: string }
+  | { page: 'notFound' }
+  /** A path the app has no page for. It is redirected to ROUTES.notFound. */
+  | { page: 'unknown' }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const EVENT_PATH_PATTERN = /^\/events\/([^/]+)$/
+
+/** Removes trailing slashes, except from "/" itself. */
+function withoutTrailingSlash(pathname: string): string {
+  return pathname.replace(/(.)\/+$/, '$1')
+}
+
+/** Maps a path to a page. An event URL whose ID is not a UUID is "unknown". */
+export function matchRoute(pathname: string): Route {
+  const path = withoutTrailingSlash(pathname)
+  if (path === ROUTES.home) return { page: 'home' }
+  if (path === ROUTES.notFound) return { page: 'notFound' }
+
+  const eventId = EVENT_PATH_PATTERN.exec(path)?.[1]
+  if (eventId && UUID_PATTERN.test(eventId)) {
+    return { page: 'event', eventId: eventId.toLowerCase() }
+  }
+  return { page: 'unknown' }
+}
+
+// ─── History entries ─────────────────────────────────────────────────────────
 
 /** What the app keeps in each history entry. */
 interface EntryState {
@@ -16,25 +47,24 @@ if ('scrollRestoration' in window.history) {
   window.history.scrollRestoration = 'manual'
 }
 
-function subscribe(onChange: () => void) {
-  window.addEventListener('popstate', onChange)
-  window.addEventListener(NAVIGATE, onChange)
-  return () => {
-    window.removeEventListener('popstate', onChange)
-    window.removeEventListener(NAVIGATE, onChange)
-  }
-}
-
-const changed = () => window.dispatchEvent(new Event(NAVIGATE))
-
 /** The current entry's state. It survives reloads, so its shape is checked. */
 export function entryState(): EntryState {
   const state: unknown = window.history.state
   if (typeof state !== 'object' || state === null) return {}
+
   const entry: EntryState = {}
   if ('scrollY' in state && typeof state.scrollY === 'number') entry.scrollY = state.scrollY
   if ('from' in state && typeof state.from === 'string') entry.from = state.from
   return entry
+}
+
+// ─── Changing the URL ────────────────────────────────────────────────────────
+
+/** Fired on window when the app changes the URL. The browser fires popstate for Back and Forward. */
+const NAVIGATE_EVENT = 'app:navigate'
+
+function notifyUrlChanged(): void {
+  window.dispatchEvent(new Event(NAVIGATE_EVENT))
 }
 
 /** Changes the URL without reloading the page. */
@@ -42,44 +72,37 @@ export function navigate(to: string, options: { replace?: boolean } = {}): void 
   if (options.replace) {
     window.history.replaceState(null, '', to)
   } else {
-    const from = window.location.pathname
+    // Remember where the user was on this page, for when they come back to it.
     window.history.replaceState({ ...entryState(), scrollY: window.scrollY }, '')
-    window.history.pushState({ from } satisfies EntryState, '', to)
+    const newEntry: EntryState = { from: window.location.pathname }
+    window.history.pushState(newEntry, '', to)
   }
-  changed()
+  notifyUrlChanged()
 }
 
 /** Rewrites the current entry's URL, for state such as the search. */
 export function updateUrl(to: string): void {
   window.history.replaceState(window.history.state, '', to)
-  changed()
+  notifyUrlChanged()
 }
 
+// ─── Reading the URL in components ───────────────────────────────────────────
+
+function subscribeToUrl(onChange: () => void): () => void {
+  window.addEventListener('popstate', onChange)
+  window.addEventListener(NAVIGATE_EVENT, onChange)
+  return () => {
+    window.removeEventListener('popstate', onChange)
+    window.removeEventListener(NAVIGATE_EVENT, onChange)
+  }
+}
+
+/** The current path, e.g. "/events/…". Re-renders the component when it changes. */
 export function usePathname(): string {
-  return useSyncExternalStore(subscribe, () => window.location.pathname)
+  return useSyncExternalStore(subscribeToUrl, () => window.location.pathname)
 }
 
+/** The current query string, e.g. "?q=rock". Re-renders the component when it changes. */
 export function useQueryString(): string {
-  return useSyncExternalStore(subscribe, () => window.location.search)
-}
-
-export type Route =
-  | { page: 'home' }
-  | { page: 'event'; eventId: string }
-  | { page: 'notFound' }
-  | { page: 'unknown' }
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
-/**
- * Maps a path to a page. "unknown" paths, including an event URL whose ID is
- * not a UUID, are redirected to /404.
- */
-export function matchRoute(pathname: string): Route {
-  const path = pathname.replace(/(.)\/+$/, '$1')
-  if (path === '/') return { page: 'home' }
-  if (path === '/404') return { page: 'notFound' }
-  const eventId = /^\/events\/([^/]+)$/.exec(path)?.[1]
-  if (eventId && UUID.test(eventId)) return { page: 'event', eventId: eventId.toLowerCase() }
-  return { page: 'unknown' }
+  return useSyncExternalStore(subscribeToUrl, () => window.location.search)
 }
