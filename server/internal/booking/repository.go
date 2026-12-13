@@ -94,6 +94,29 @@ func (t *transaction) StoredResponse(ctx context.Context, userID, key string) (S
 	return rec, nil
 }
 
+// LockInventory is where double-booking is prevented. It reads the requested
+// tiers' rows and takes a row lock on each (FOR UPDATE) in one statement.
+//
+// The race it closes: two requests want the last VIP ticket. Without the lock,
+// both read available_quantity = 1, both pass the check and both decrement, so
+// two tickets are sold. With it:
+//
+//	A: SELECT … FOR UPDATE   -> locks the VIP row, reads 1
+//	B: SELECT … FOR UPDATE   -> blocks: A holds the row
+//	A: check 1 >= 1, decrement to 0, insert booking, COMMIT -> lock released
+//	B: wakes up and, under READ COMMITTED, re-reads the committed row: 0
+//	B: check 0 >= 1 fails -> 409 INSUFFICIENT_INVENTORY, ROLLBACK
+//
+// So the check and the decrement always see the same number, and it is the
+// latest committed one. Notes on the query:
+//   - FOR UPDATE OF i locks only inventory rows, not the shared events row, so
+//     bookings for different tiers of one event do not wait for each other.
+//   - ORDER BY i.tier takes the locks in the same order in every transaction,
+//     so a VIP+GA booking and a GA+VIP booking cannot deadlock.
+//   - A waiter gives up after lock_timeout (see inTx) with 503 SERVICE_BUSY,
+//     having changed nothing.
+//   - This works across any number of API instances, because the lock lives in
+//     PostgreSQL, not in process memory.
 func (t *transaction) LockInventory(ctx context.Context, eventID string, tiers []string) (Inventory, error) {
 	rows, err := t.tx.Query(ctx, `
 		SELECT i.tier, i.price_cents, i.available_quantity, e.starts_at <= now()
@@ -123,8 +146,11 @@ func (t *transaction) LockInventory(ctx context.Context, eventID string, tiers [
 	return inv, nil
 }
 
-// DecrementInventory relies on the CHECK constraint on available_quantity as a
-// second line of defence.
+// DecrementInventory runs only after LockInventory has locked this row and the
+// availability check has passed, in the same transaction, so the quantity it
+// subtracts from is the one that was checked. If that ordering were ever broken,
+// the CHECK (available_quantity >= 0) constraint fails the statement and the
+// whole booking rolls back: a second line of defence against overselling.
 func (t *transaction) DecrementInventory(ctx context.Context, eventID, tier string, quantity int) error {
 	if _, err := t.tx.Exec(ctx, `
 		UPDATE ticket_inventory

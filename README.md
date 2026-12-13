@@ -8,6 +8,8 @@ The two properties the system is built around:
 - **No overselling.** Concurrent bookings can never sell more tickets than exist.
 - **Safe retries.** Re-sending a booking request with the same `Idempotency-Key` can never book twice.
 
+[`ARCHITECTURE.md`](ARCHITECTURE.md) covers the design in depth: the decision records, C4 diagrams, ER diagram, a step-by-step account of the booking race, and how the design would meet the scale, latency and availability targets.
+
 The specifications are [`01_ticket_booking.md`](.claude/specs/01_ticket_booking.md) and [`02_feature.md`](.claude/specs/02_feature.md), which extends it. The implementation plans are [`01ticket_booking_plan.md`](.claude/plan/01ticket_booking_plan.md) and [`02_feature.md`](.claude/plan/02_feature.md).
 
 | Tier              | Code        | Price |
@@ -297,6 +299,8 @@ PostgreSQL is the only authority for inventory; there are no in-memory locks or 
 4. Simulate the payment in-process (no network call while the lock is held).
 5. On success, decrement the inventory and insert a `confirmed` booking. On a decline, insert a `payment_failed` booking and leave inventory untouched.
 6. Store the response on the idempotency record, then **commit**. Only after the commit does the API respond.
+
+The comments on `LockInventory` in `repository.go` walk through the race step by step. [ARCHITECTURE.md §6](ARCHITECTURE.md#6-preventing-double-booking) shows both races as sequence diagrams: two buyers and one ticket, and one buyer sending twice.
 
 Because the checks and decrements happen under the same row locks, two requests can never both see the same "last ticket". Every early return rolls back the whole transaction, so inventory is never partially updated. A `CHECK (available_quantity >= 0)` constraint is a second line of defence. Every transaction locks tiers in the same order, so two bookings cannot deadlock each other. The default `READ COMMITTED` isolation level is sufficient, because the lock makes each waiting transaction re-read the committed quantity.
 

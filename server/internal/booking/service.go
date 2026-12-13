@@ -56,18 +56,23 @@ func (s *service) book(ctx context.Context, tx Tx, req Request, encode Encoder) 
 		return replay(ctx, tx, req, hash)
 	}
 
-	// Step 2: lock the inventory rows.
+	// Step 2: lock the inventory rows. From here until commit or rollback, no
+	// other booking can read-then-change these tiers; concurrent requests queue
+	// on the row locks (see repository.LockInventory for the race this closes).
 	inv, err := lockInventory(ctx, tx, req.EventID, req.Lines())
 	if err != nil {
 		return Result{}, err
 	}
 
-	// Step 3: check availability while holding the locks.
+	// Step 3: check availability while holding the locks. The quantities in inv
+	// cannot change before we decrement them, so check-then-act is safe here.
 	if err := checkAvailability(req.Lines(), inv); err != nil {
 		return Result{}, err
 	}
 
-	// Step 4: price the booking and take payment.
+	// Step 4: price the booking and take payment. The payment is simulated in
+	// process: a network call here would hold the row locks for its duration
+	// and make every other booking for these tiers wait.
 	booking := price(req, inv)
 	booking.Status, err = s.charge(ctx, booking.TotalPriceCents, req.SimulatePaymentFailure)
 	if err != nil {
