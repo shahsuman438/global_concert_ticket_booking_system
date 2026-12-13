@@ -16,7 +16,12 @@ import (
 	"concert-booking/server/internal/database"
 	"concert-booking/server/internal/event"
 	"concert-booking/server/internal/httpapi"
+	"concert-booking/server/internal/notification"
+	"concert-booking/server/internal/tasks"
 )
+
+// emailSendDelay imitates the time an email provider takes.
+const emailSendDelay = 200 * time.Millisecond
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -68,6 +73,16 @@ func run(logger *slog.Logger) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	worker := tasks.NewWorker(tasks.NewRepository(pool), logger, tasks.Options{})
+	sender := notification.Simulator{Logger: logger, Delay: emailSendDelay, FailureRate: cfg.EmailFailureRate}
+	if err := worker.Register(tasks.BookingConfirmationEmail,
+		notification.ConfirmationHandler(notification.NewRepository(pool), sender)); err != nil {
+		return err
+	}
+	if cfg.WorkerEnabled {
+		worker.Start(ctx)
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("http server listening", "addr", srv.Addr)
@@ -77,14 +92,17 @@ func run(logger *slog.Logger) error {
 		close(errCh)
 	}()
 
+	var serveErr error
 	select {
-	case err := <-errCh:
-		return err
+	case serveErr = <-errCh:
 	case <-ctx.Done():
+		logger.Info("shutting down")
 	}
 
-	logger.Info("shutting down")
+	// Stop both before the deferred pool.Close. They share the shutdown window.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- worker.Stop(shutdownCtx) }()
+	return errors.Join(serveErr, srv.Shutdown(shutdownCtx), <-stopped)
 }

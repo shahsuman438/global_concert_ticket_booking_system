@@ -25,6 +25,7 @@ The specifications are [`01_ticket_booking.md`](.claude/specs/01_ticket_booking.
 - [API](#api)
 - [How double-booking is prevented](#how-double-booking-is-prevented)
 - [Idempotency](#idempotency)
+- [Confirmation email](#confirmation-email)
 - [Project layout](#project-layout)
 - [Upgrading from the first release](#upgrading-from-the-first-release)
 - [Trade-offs](#trade-offs)
@@ -73,6 +74,8 @@ Server configuration (environment variables or `server/.env`):
 | `RUN_MIGRATIONS`       | `true`   | Apply migrations on startup                                |
 | `CORS_ALLOWED_ORIGINS` | empty    | Comma-separated origins; only needed for cross-origin calls |
 | `DB_MAX_CONNS`         | `20`     | Upper bound on database connections per instance           |
+| `WORKER_ENABLED`       | `true`   | Process queued tasks (confirmation emails) in this instance |
+| `EMAIL_FAILURE_RATE`   | `0`      | Share of simulated sends, 0 to 1, that fail, to show retries |
 
 ## Tests and checks
 
@@ -257,7 +260,7 @@ curl -i http://localhost:8080/api/bookings \
 ```
 
 - `items` holds 1–3 distinct tiers, each at least 1, at most 10 tickets in total.
-- `email` is one plain address. It is stored with the booking, never logged and not echoed back. No confirmation email is sent.
+- `email` is one plain address. It is stored with the booking, never logged and not echoed back. A confirmed booking queues a [confirmation email](#confirmation-email).
 - The server ignores any price the client sends; totals always come from the database. `simulatePaymentFailure` is a demo control only.
 - For clients of the first release, `tier` and `quantity` are still accepted in place of `items`, and `email` may be left out. **Only the new web app enforces the email until that support is removed.**
 
@@ -305,6 +308,23 @@ Because the checks and decrements happen under the same row locks, two requests 
 
   The demo `mockUserId` is stored in `localStorage`. It is not authentication.
 
+## Confirmation email
+
+A confirmed booking with an email gets a ticket by email. **The send is simulated:** nothing leaves the server, and the ticket text appears in the server log without the address (`docker compose logs server`).
+
+- The booking transaction adds a row to `task_queue`, so a committed booking cannot lose its email, and a declined, replayed or rolled-back request adds none. The response does not wait for the send.
+- One goroutine per API instance (`startProcessingTask`) takes due tasks one at a time, chooses the handler from `metadata.task` and runs it with a 10 s timeout. `FOR UPDATE SKIP LOCKED` keeps instances off each other's tasks.
+- A task gets 3 attempts, waiting about 100 s and then 200 s (exponential backoff with jitter). Errors that cannot be fixed by retrying fail at once.
+- A task is leased for 60 s. If the process dies while running it, it is picked up again when the lease expires.
+- Delivery is **at least once**: a crash just after sending repeats the email. The task ID is passed to the sender as a deduplication key.
+
+To see retries, set `EMAIL_FAILURE_RATE=1`. To find and rerun failed tasks:
+
+```sql
+SELECT id, metadata, attempts, last_error FROM task_queue WHERE status = 'failed';
+UPDATE task_queue SET status = 'queued', attempts = 0, run_at = now(), updated_at = now() WHERE id = '…';
+```
+
 ## Project layout
 
 ```text
@@ -321,6 +341,8 @@ server/
   scripts/                   load-test data
   internal/booking/          bookings: controller, service, repository, data, validation, payment
   internal/event/            event catalog: controller, service, repository, data
+  internal/tasks/            task queue and the worker that processes it
+  internal/notification/     confirmation email and the simulated sender
   internal/common/           domain errors, response writers, generic Create/Get/GetBy handlers
   internal/tier/             ticket tiers
   internal/httpapi/          router, health check, middleware
@@ -347,6 +369,7 @@ Between steps 1 and 2 the old web app re-reads the now cacheable list after a bo
 - **All-or-nothing bookings rather than partial fulfilment.** The result is simpler for users and for the code.
 - **Synchronous booking with a local payment simulation.** A real payment provider should not be called while holding a lock. The production design is: reserve inventory with an expiry, charge the card outside the transaction, then confirm or release the reservation through an idempotent state machine.
 - **One write authority per event rather than active-active writes.** A distant user may see more latency, but regional copies decrementing stock independently would oversell.
+- **A queue in PostgreSQL rather than a message broker.** The task commits with the booking, with nothing extra to run. Polling every second and one task at a time are enough for email; a slow send delays the ones behind it. Finished tasks are kept, and there is no cleanup job.
 - **Mock identity rather than authentication.** The identity only scopes idempotency keys for the demo; it is not a security boundary.
 - **Integer cents.** They avoid floating-point rounding errors.
 - **Idempotency records are kept indefinitely.** Production would expire them, for example after 24 hours; a cleanup job is out of scope.

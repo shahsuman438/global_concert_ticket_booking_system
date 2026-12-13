@@ -255,6 +255,7 @@ describe('booking page', () => {
     expect(within(status).getByText('3 × Front Row: $150.00')).toBeInTheDocument()
     expect(within(status).getByText('$650.00')).toBeInTheDocument()
     expect(within(status).getByText(EMAIL)).toBeInTheDocument()
+    expect(status).toHaveTextContent(`will be sent to ${EMAIL}. This is a demo: the email is simulated`)
     // Availability is refreshed after the attempt.
     await waitFor(() => expect(api.eventCalls()).toBe(2))
     expect(sessionStorage.length).toBe(0)
@@ -276,6 +277,7 @@ describe('booking page', () => {
     await user.click(submitButton())
 
     expect(await screen.findByText('Payment declined')).toBeInTheDocument()
+    expect(screen.queryByText(/email is simulated/)).not.toBeInTheDocument()
     expect(api.bookingCalls[0].body).toMatchObject({ simulatePaymentFailure: true })
   })
 

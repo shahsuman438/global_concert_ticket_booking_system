@@ -105,6 +105,9 @@ type Tx interface {
 	DecrementInventory(ctx context.Context, eventID, tier string, quantity int) error
 	// InsertBooking writes the booking and its items, and sets ID and CreatedAt.
 	InsertBooking(ctx context.Context, b *Booking, userID, email string) error
+	// EnqueueConfirmation queues the booking's confirmation email, to be sent
+	// after the commit.
+	EnqueueConfirmation(ctx context.Context, bookingID string) error
 	// SaveResponse records the response for replays and returns the body as
 	// stored, which is what must be sent.
 	SaveResponse(ctx context.Context, userID, key, bookingID string, status int, body []byte) ([]byte, error)

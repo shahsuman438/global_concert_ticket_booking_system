@@ -2,7 +2,7 @@
 
 Concert ticket booking system: React + TypeScript frontend (`app/`), Go API (`server/`), PostgreSQL.
 
-The specs of record are `.claude/specs/01_ticket_booking.md` and `.claude/specs/02_feature.md`, which extends it; the plans are in `.claude/plan/`. `README.md` covers setup, the API and design trade-offs.
+The specs of record are `.claude/specs/01_ticket_booking.md` and `.claude/specs/02_feature.md`, which extends it (`03` covers the module structure, `04` the task queue); the plans are in `.claude/plan/`. `README.md` covers setup, the API and design trade-offs.
 
 ## Commands
 
@@ -41,6 +41,8 @@ npm run build        # type-check + production build
 | `server/internal/event` | Event catalog, with the same four files |
 | `server/internal/common` | Domain errors, response writers, generic `Create`/`Get`/`GetBy` handlers |
 | `server/internal/tier` | Ticket tiers |
+| `server/internal/tasks` | PostgreSQL task queue and the worker (`startProcessingTask`) |
+| `server/internal/notification` | Confirmation email handler and simulated sender |
 | `server/internal/httpapi` | Router, health check and middleware |
 | `server/internal/database` | pgx pool and embedded SQL migrations |
 | `server/tests`, `app/tests` | All tests. Database fixtures are in `server/tests/testdb` |
@@ -59,6 +61,7 @@ Do not break these; the system is built around them.
 - PostgreSQL is the only authority for inventory. No in-memory locks or cached counts in the booking path.
 - A booking is one transaction: claim the idempotency key, lock every requested inventory row in one query (`ORDER BY tier … FOR UPDATE`, 3 s `lock_timeout`), check availability, simulate payment, write, commit. Respond only after the commit.
 - No network calls while row locks are held.
+- A task is enqueued in the transaction of the change that causes it (`tasks.Enqueue`), and runs after the commit. Handlers may run more than once. Task metadata and errors hold no personal data.
 - A booking's lines are in `booking_items`. `bookings.tier`, `quantity` and `unit_price_cents` are unused, nullable leftovers of the first release.
 - Bookings are all-or-nothing. A declined payment records a `payment_failed` booking and consumes no tickets.
 - A replayed request returns the stored status and body byte for byte, plus `Idempotent-Replayed: true`. The first response is also written from the stored bytes.

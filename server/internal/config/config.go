@@ -17,6 +17,10 @@ type Config struct {
 	RunMigrations      bool
 	DBMaxConns         int32
 	CORSAllowedOrigins []string
+	// WorkerEnabled runs queued tasks in this process.
+	WorkerEnabled bool
+	// EmailFailureRate is the share of simulated email sends that fail.
+	EmailFailureRate float64
 }
 
 func Load() (Config, error) {
@@ -37,6 +41,15 @@ func Load() (Config, error) {
 		return Config{}, errors.New("DB_MAX_CONNS must be a positive number")
 	}
 	cfg.DBMaxConns = int32(maxConns)
+	cfg.WorkerEnabled, err = strconv.ParseBool(getenv("WORKER_ENABLED", "true"))
+	if err != nil {
+		return Config{}, errors.New("WORKER_ENABLED must be true or false")
+	}
+	cfg.EmailFailureRate, err = strconv.ParseFloat(getenv("EMAIL_FAILURE_RATE", "0"), 64)
+	// Written so that NaN is rejected too.
+	if err != nil || !(cfg.EmailFailureRate >= 0 && cfg.EmailFailureRate <= 1) {
+		return Config{}, errors.New("EMAIL_FAILURE_RATE must be a number from 0 to 1")
+	}
 	for _, origin := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
 		if origin = strings.TrimSpace(origin); origin != "" {
 			cfg.CORSAllowedOrigins = append(cfg.CORSAllowedOrigins, origin)

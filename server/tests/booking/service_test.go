@@ -19,6 +19,7 @@ type fakeRepository struct {
 
 	decremented []Item
 	inserted    *Booking
+	enqueued    []string
 	committed   bool
 }
 
@@ -53,6 +54,11 @@ func (f *fakeRepository) DecrementInventory(_ context.Context, _, tier string, q
 func (f *fakeRepository) InsertBooking(_ context.Context, b *Booking, _, _ string) error {
 	b.ID = "booking-1"
 	f.inserted = b
+	return nil
+}
+
+func (f *fakeRepository) EnqueueConfirmation(_ context.Context, bookingID string) error {
+	f.enqueued = append(f.enqueued, bookingID)
 	return nil
 }
 
@@ -132,5 +138,26 @@ func TestServiceReturnsNoResultIfCommitFails(t *testing.T) {
 	res, err := attempt(repo, validRequest())
 	if !errors.Is(err, repo.commitErr) || res.Status != 0 || res.Body != nil {
 		t.Fatalf("got %+v, %v", res, err)
+	}
+}
+
+func TestServiceQueuesEmailOnlyForConfirmedBookingsWithOne(t *testing.T) {
+	cases := []struct {
+		name    string
+		email   string
+		decline bool
+		want    []string
+	}{
+		{"confirmed", "fan@example.com", false, []string{"booking-1"}},
+		{"declined", "fan@example.com", true, nil},
+		{"no email", "", false, nil},
+	}
+	for _, tc := range cases {
+		repo := stocked(5)
+		req := validRequest()
+		req.Email, req.SimulatePaymentFailure = tc.email, tc.decline
+		if _, err := attempt(repo, req); err != nil || !slices.Equal(repo.enqueued, tc.want) {
+			t.Errorf("%s: queued %v, want %v (err %v)", tc.name, repo.enqueued, tc.want, err)
+		}
 	}
 }

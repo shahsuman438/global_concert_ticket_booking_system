@@ -51,10 +51,12 @@ func sources(t *testing.T, pkg string) []string {
 
 func TestPackageDependencies(t *testing.T) {
 	allowed := map[string][]string{
-		"common":  {},
-		"tier":    {},
-		"booking": {"common", "tier"},
-		"event":   {"common", "tier"},
+		"common":       {},
+		"tier":         {},
+		"tasks":        {},
+		"notification": {"tasks", "tier"},
+		"booking":      {"common", "tier", "tasks"},
+		"event":        {"common", "tier"},
 	}
 	for pkg, deps := range allowed {
 		for _, file := range sources(t, pkg) {
@@ -68,8 +70,14 @@ func TestPackageDependencies(t *testing.T) {
 }
 
 func TestBusinessLogicIsFreeOfTransportAndStorage(t *testing.T) {
-	for _, pkg := range []string{"booking", "event"} {
-		for _, name := range []string{"service.go", "data.go"} {
+	logic := map[string][]string{
+		"booking":      {"service.go", "data.go"},
+		"event":        {"service.go", "data.go"},
+		"tasks":        {"worker.go", "data.go"},
+		"notification": {"handler.go", "data.go"},
+	}
+	for pkg, names := range logic {
+		for _, name := range names {
 			file := filepath.Join(internalDir, pkg, name)
 			for _, path := range imports(t, file) {
 				if path == "net/http" || strings.HasPrefix(path, "github.com/jackc/") {

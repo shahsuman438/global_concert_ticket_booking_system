@@ -42,6 +42,12 @@ export function BookingResult({ outcome, tiers, email, pending, onRetry }: Props
             <dt>Email</dt>
             <dd>{email}</dd>
           </dl>
+          {email && (
+            <p>
+              A confirmation email with your ticket will be sent to {email}. This is a demo: the
+              email is simulated and nothing is actually sent.
+            </p>
+          )}
         </div>
       )
     }

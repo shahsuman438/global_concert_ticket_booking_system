@@ -108,6 +108,14 @@ func (s *service) book(ctx context.Context, tx Tx, req Request, encode Encoder) 
 		return Result{}, err
 	}
 
+	// The email is queued in this transaction, so a committed booking cannot
+	// lose it, and it is sent after the commit.
+	if b.Status == StatusConfirmed && req.Email != "" {
+		if err := tx.EnqueueConfirmation(ctx, b.ID); err != nil {
+			return Result{}, err
+		}
+	}
+
 	// Step 7: store the response for replays. The stored bytes are returned, so
 	// the first response and every replay are byte-for-byte identical.
 	status, body, err := encode(b)

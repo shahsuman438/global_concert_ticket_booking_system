@@ -105,6 +105,7 @@ func NewFixture(t *testing.T, inventory map[string]int) Fixture {
 			{`DELETE FROM idempotency_records WHERE mock_user_id = $1`, f.UserID},
 			// Another fixture's user may have booked this event.
 			{`DELETE FROM idempotency_records WHERE booking_id IN (SELECT id FROM bookings WHERE event_id = $1)`, eventID},
+			{`DELETE FROM task_queue WHERE metadata->'data'->>'bookingId' IN (SELECT id::text FROM bookings WHERE event_id = $1)`, eventID},
 			{`DELETE FROM bookings WHERE event_id = $1`, eventID},
 			{`DELETE FROM ticket_inventory WHERE event_id = $1`, eventID},
 			{`DELETE FROM events WHERE id = $1`, eventID},
@@ -159,6 +160,8 @@ func (f Fixture) IdempotencyRecords(t *testing.T) int {
 func sweepLeftoverFixtures(ctx context.Context, p *pgxpool.Pool) error {
 	for _, q := range []struct{ sql, arg string }{
 		{`DELETE FROM idempotency_records WHERE mock_user_id LIKE $1`, userPrefix + "%"},
+		{`DELETE FROM task_queue WHERE metadata->'data'->>'bookingId' IN
+			(SELECT b.id::text FROM bookings b JOIN events e ON e.id = b.event_id WHERE e.venue = $1)`, venue},
 		{`DELETE FROM bookings WHERE event_id IN (SELECT id FROM events WHERE venue = $1)`, venue},
 		{`DELETE FROM ticket_inventory WHERE event_id IN (SELECT id FROM events WHERE venue = $1)`, venue},
 		{`DELETE FROM events WHERE venue = $1`, venue},

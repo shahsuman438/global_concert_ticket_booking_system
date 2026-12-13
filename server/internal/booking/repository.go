@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"concert-booking/server/internal/tasks"
 )
 
 // lockTimeout bounds every lock wait in the booking transaction.
@@ -152,6 +154,10 @@ func (t *transaction) InsertBooking(ctx context.Context, b *Booking, userID, ema
 		}
 	}
 	return nil
+}
+
+func (t *transaction) EnqueueConfirmation(ctx context.Context, bookingID string) error {
+	return tasks.Enqueue(ctx, t.tx, tasks.BookingConfirmationEmail, tasks.BookingData{BookingID: bookingID})
 }
 
 func (t *transaction) SaveResponse(ctx context.Context, userID, key, bookingID string, status int, body []byte) ([]byte, error) {
