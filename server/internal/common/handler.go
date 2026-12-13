@@ -35,20 +35,10 @@ func Get[In, Out any](e Endpoint[In, Out]) http.HandlerFunc { return e.handle() 
 // GetBy handles a request for one thing, chosen by ID or another criterion.
 func GetBy[In, Out any](e Endpoint[In, Out]) http.HandlerFunc { return e.handle() }
 
+// handle runs the request and writes either the result or the error.
 func (e Endpoint[In, Out]) handle() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		in, err := e.Decode(w, r)
-		if err != nil {
-			e.fail(w, err)
-			return
-		}
-		ctx := r.Context()
-		if e.Timeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, e.Timeout)
-			defer cancel()
-		}
-		out, err := e.Call(ctx, in)
+		out, err := e.run(w, r)
 		if err != nil {
 			e.fail(w, err)
 			return
@@ -57,10 +47,29 @@ func (e Endpoint[In, Out]) handle() http.HandlerFunc {
 	}
 }
 
+// run reads the input and passes it to the service.
+func (e Endpoint[In, Out]) run(w http.ResponseWriter, r *http.Request) (Out, error) {
+	in, err := e.Decode(w, r)
+	if err != nil {
+		var none Out
+		return none, err
+	}
+
+	ctx := r.Context()
+	if e.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.Timeout)
+		defer cancel()
+	}
+	return e.Call(ctx, in)
+}
+
+// fail reports a domain error to the client as it is. Any other error is logged
+// and hidden behind a 500.
 func (e Endpoint[In, Out]) fail(w http.ResponseWriter, err error) {
-	var de *Error
-	if errors.As(err, &de) {
-		WriteDomainError(w, de)
+	var domainErr *Error
+	if errors.As(err, &domainErr) {
+		WriteDomainError(w, domainErr)
 		return
 	}
 	e.Logger.Error(e.LogMessage, "error", err)

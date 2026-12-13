@@ -76,20 +76,6 @@ func decodeRequest(w http.ResponseWriter, r *http.Request) (Request, error) {
 	return req, req.Validate()
 }
 
-type confirmedBody struct {
-	Booking Booking `json:"booking"`
-}
-
-type paymentFailedBody struct {
-	Error   errorDetail `json:"error"`
-	Booking Booking     `json:"booking"`
-}
-
-type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
 // EncodeResponse is the Encoder that chooses the status and body of a finished booking.
 func EncodeResponse(b Booking) (int, []byte, error) {
 	status := http.StatusCreated

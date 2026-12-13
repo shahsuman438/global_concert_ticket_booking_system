@@ -43,6 +43,7 @@ func (s *service) Book(ctx context.Context, req Request, encode Encoder) (Result
 	return res, nil
 }
 
+// book is the work done inside the transaction, one step per call.
 func (s *service) book(ctx context.Context, tx Tx, req Request, encode Encoder) (Result, error) {
 	hash := req.Hash()
 
@@ -55,93 +56,147 @@ func (s *service) book(ctx context.Context, tx Tx, req Request, encode Encoder) 
 		return replay(ctx, tx, req, hash)
 	}
 
-	// Step 2: lock the inventory rows. Concurrent bookings for any of these
-	// tiers wait until this transaction ends, then read the updated quantities.
-	lines := req.Lines()
-	tiers := make([]string, len(lines))
-	for i, l := range lines {
-		tiers[i] = l.Tier
-	}
-	inv, err := tx.LockInventory(ctx, req.EventID, tiers)
+	// Step 2: lock the inventory rows.
+	inv, err := lockInventory(ctx, tx, req.EventID, req.Lines())
 	if err != nil {
 		return Result{}, err
 	}
-	if len(inv.Tiers) != len(lines) {
-		return Result{}, ErrEventNotFound
-	}
-	if inv.Started {
-		return Result{}, ErrEventClosed
-	}
 
-	// Step 3: check availability while holding the locks. All-or-nothing across
-	// tiers: report every short one and book none.
-	var short []Shortage
-	for _, l := range lines {
-		if stock := inv.Tiers[l.Tier]; stock.Available < l.Quantity {
-			short = append(short, Shortage{Tier: l.Tier, Available: stock.Available})
-		}
-	}
-	if short != nil {
-		return Result{}, InsufficientInventory(short...)
+	// Step 3: check availability while holding the locks.
+	if err := checkAvailability(req.Lines(), inv); err != nil {
+		return Result{}, err
 	}
 
 	// Step 4: price the booking and take payment.
-	b := price(req, inv)
-	if err := s.payments.Charge(ctx, b.TotalPriceCents, req.SimulatePaymentFailure); err != nil {
-		if !errors.Is(err, ErrPaymentDeclined) {
-			return Result{}, fmt.Errorf("charge payment: %w", err)
-		}
-		b.Status = StatusPaymentFailed
-	}
-
-	// Step 5: only a successful payment consumes inventory.
-	if b.Status == StatusConfirmed {
-		for _, item := range b.Items {
-			if err := tx.DecrementInventory(ctx, req.EventID, item.Tier, item.Quantity); err != nil {
-				return Result{}, err
-			}
-		}
-	}
-
-	// Step 6: record the booking and its lines, for declined payments too.
-	if err := tx.InsertBooking(ctx, &b, req.MockUserID, req.Email); err != nil {
-		return Result{}, err
-	}
-
-	// The email is queued in this transaction, so a committed booking cannot
-	// lose it, and it is sent after the commit.
-	if b.Status == StatusConfirmed && req.Email != "" {
-		if err := tx.EnqueueConfirmation(ctx, b.ID); err != nil {
-			return Result{}, err
-		}
-	}
-
-	// Step 7: store the response for replays. The stored bytes are returned, so
-	// the first response and every replay are byte-for-byte identical.
-	status, body, err := encode(b)
-	if err != nil {
-		return Result{}, fmt.Errorf("marshal response: %w", err)
-	}
-	stored, err := tx.SaveResponse(ctx, req.MockUserID, req.IdempotencyKey, b.ID, status, body)
+	booking := price(req, inv)
+	booking.Status, err = s.charge(ctx, booking.TotalPriceCents, req.SimulatePaymentFailure)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Status: status, Body: stored}, nil
+
+	// Step 5: write the booking.
+	if err := record(ctx, tx, req, &booking); err != nil {
+		return Result{}, err
+	}
+
+	// Step 6: store the response for replays.
+	return saveResponse(ctx, tx, req, booking, encode)
+}
+
+// lockInventory locks the rows of the requested tiers and checks that the event
+// can be booked. Concurrent bookings for any of these tiers wait until this
+// transaction ends, then read the updated quantities.
+func lockInventory(ctx context.Context, tx Tx, eventID string, lines []Item) (Inventory, error) {
+	tiers := make([]string, len(lines))
+	for i, line := range lines {
+		tiers[i] = line.Tier
+	}
+
+	inv, err := tx.LockInventory(ctx, eventID, tiers)
+	if err != nil {
+		return Inventory{}, err
+	}
+	if len(inv.Tiers) != len(lines) {
+		return Inventory{}, ErrEventNotFound
+	}
+	if inv.Started {
+		return Inventory{}, ErrEventClosed
+	}
+	return inv, nil
+}
+
+// checkAvailability is all-or-nothing across tiers: it reports every tier that
+// is short, and then nothing is booked.
+func checkAvailability(lines []Item, inv Inventory) error {
+	var short []Shortage
+	for _, line := range lines {
+		available := inv.Tiers[line.Tier].Available
+		if available < line.Quantity {
+			short = append(short, Shortage{Tier: line.Tier, Available: available})
+		}
+	}
+	if len(short) > 0 {
+		return InsufficientInventory(short...)
+	}
+	return nil
 }
 
 // price builds the booking. Prices come from the database, never the client.
 func price(req Request, inv Inventory) Booking {
-	b := Booking{EventID: req.EventID, Status: StatusConfirmed}
-	for _, l := range req.Lines() {
-		unit := inv.Tiers[l.Tier].PriceCents
-		item := BookingItem{Tier: l.Tier, Quantity: l.Quantity, UnitPriceCents: unit, LineTotalCents: unit * l.Quantity}
-		b.Items = append(b.Items, item)
-		b.TotalPriceCents += item.LineTotalCents
+	booking := Booking{EventID: req.EventID}
+	for _, line := range req.Lines() {
+		unitPrice := inv.Tiers[line.Tier].PriceCents
+		item := BookingItem{
+			Tier:           line.Tier,
+			Quantity:       line.Quantity,
+			UnitPriceCents: unitPrice,
+			LineTotalCents: unitPrice * line.Quantity,
+		}
+		booking.Items = append(booking.Items, item)
+		booking.TotalPriceCents += item.LineTotalCents
 	}
+
+	// The previous release reads its single tier from the top level.
 	if req.Legacy() {
-		b.Tier, b.Quantity, b.UnitPriceCents = b.Items[0].Tier, b.Items[0].Quantity, b.Items[0].UnitPriceCents
+		first := booking.Items[0]
+		booking.Tier = first.Tier
+		booking.Quantity = first.Quantity
+		booking.UnitPriceCents = first.UnitPriceCents
 	}
-	return b
+	return booking
+}
+
+// charge takes payment and returns the status of the booking. A declined
+// payment is not an error: it is recorded as a failed booking.
+func (s *service) charge(ctx context.Context, amountCents int, simulateFailure bool) (string, error) {
+	err := s.payments.Charge(ctx, amountCents, simulateFailure)
+	if errors.Is(err, ErrPaymentDeclined) {
+		return StatusPaymentFailed, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("charge payment: %w", err)
+	}
+	return StatusConfirmed, nil
+}
+
+// record writes the booking and its lines, for declined payments too. Only a
+// confirmed booking consumes inventory and gets a confirmation email.
+func record(ctx context.Context, tx Tx, req Request, booking *Booking) error {
+	confirmed := booking.Status == StatusConfirmed
+
+	if confirmed {
+		for _, item := range booking.Items {
+			if err := tx.DecrementInventory(ctx, req.EventID, item.Tier, item.Quantity); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := tx.InsertBooking(ctx, booking, req.MockUserID, req.Email); err != nil {
+		return err
+	}
+
+	// The email is queued in this transaction, so a committed booking cannot
+	// lose it, and it is sent after the commit.
+	if confirmed && req.Email != "" {
+		return tx.EnqueueConfirmation(ctx, booking.ID)
+	}
+	return nil
+}
+
+// saveResponse stores the response against the idempotency key. The stored
+// bytes are returned, so the first response and every replay are byte-for-byte
+// identical.
+func saveResponse(ctx context.Context, tx Tx, req Request, booking Booking, encode Encoder) (Result, error) {
+	status, body, err := encode(booking)
+	if err != nil {
+		return Result{}, fmt.Errorf("marshal response: %w", err)
+	}
+	stored, err := tx.SaveResponse(ctx, req.MockUserID, req.IdempotencyKey, booking.ID, status, body)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Status: status, Body: stored}, nil
 }
 
 // replay handles a key that is already claimed by a committed transaction.

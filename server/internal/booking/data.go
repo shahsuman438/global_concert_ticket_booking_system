@@ -59,6 +59,23 @@ const (
 	StatusPaymentFailed = "payment_failed"
 )
 
+// confirmedBody is the response to a confirmed booking.
+type confirmedBody struct {
+	Booking Booking `json:"booking"`
+}
+
+// paymentFailedBody is the response to a declined payment.
+type paymentFailedBody struct {
+	Error   errorDetail `json:"error"`
+	Booking Booking     `json:"booking"`
+}
+
+// errorDetail is the "error" object of paymentFailedBody.
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 // Result is the outcome of a booking attempt: the HTTP status and the exact
 // JSON body to send, and whether it was replayed from an idempotency record.
 type Result struct {
