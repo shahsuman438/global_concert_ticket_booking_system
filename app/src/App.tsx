@@ -49,9 +49,6 @@ export default function App() {
 
       {route.page === 'notFound' && <NotFoundPage />}
 
-      <footer className="footer">
-        Availability is updated after each booking; the server makes the final check.
-      </footer>
     </main>
   )
 }
