@@ -8,6 +8,11 @@
 //	@version		1.0
 //	@description	Browse concerts and book tickets. Errors are {"error":{"code","message"}}; an unexpected one is 500 INTERNAL_ERROR.
 //	@BasePath		/
+//
+//	@securityDefinitions.apikey	AdminLoginKey
+//	@in							header
+//	@name						Authorization
+//	@description				"Bearer " followed by ADMIN_LOGIN_KEY. Admin routes return 404 when ADMIN_LOGIN_KEY is unset or shorter than 12 characters.
 package main
 
 //go:generate go run github.com/swaggo/swag/cmd/swag@v1.16.4 init -d ../.. -g cmd/api/main.go -o ../../docs --outputTypes go,json
@@ -21,6 +26,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // event time zones, without relying on the container's zone files
 
 	"concert-booking/server/internal/booking"
 	"concert-booking/server/internal/config"
@@ -72,7 +78,12 @@ func run(logger *slog.Logger) error {
 			event.NewController(events, logger),
 			booking.NewController(bookings, logger),
 		},
-		CORSOrigins: cfg.CORSAllowedOrigins,
+		AdminControllers: []httpapi.Controller{
+			event.NewAdminController(event.NewAdminService(event.NewAdminRepository(pool), time.Now), logger),
+			booking.NewAdminController(booking.NewAdminService(booking.NewAdminRepository(pool)), logger),
+		},
+		AdminLoginKey: cfg.AdminLoginKey,
+		CORSOrigins:   cfg.CORSAllowedOrigins,
 	})
 
 	srv := &http.Server{

@@ -73,9 +73,33 @@ type Fixture struct {
 	UserID  string
 }
 
-// NewFixture creates an event with the given quantity per tier code. The event
-// and everything booked on it are deleted when the test ends.
+// Category is one ticket category of a fixture event.
+type Category struct {
+	Code        string
+	DisplayName string
+	PriceCents  int
+	Quantity    int
+}
+
+// NewFixture creates an event with the given quantity per tier code, using the
+// three original tiers. The event and everything booked on it are deleted when
+// the test ends.
 func NewFixture(t *testing.T, inventory map[string]int) Fixture {
+	t.Helper()
+	categories := make([]Category, 0, len(inventory))
+	for code, qty := range inventory {
+		info, ok := tier.Lookup(code)
+		if !ok {
+			t.Fatalf("unknown tier %s", code)
+		}
+		categories = append(categories, Category{Code: code, DisplayName: info.DisplayName, PriceCents: info.PriceCents, Quantity: qty})
+	}
+	return NewCustomFixture(t, categories)
+}
+
+// NewCustomFixture creates an event with the given categories. The event and
+// everything booked on it are deleted when the test ends.
+func NewCustomFixture(t *testing.T, categories []Category) Fixture {
 	t.Helper()
 	db := Pool(t)
 	ctx := context.Background()
@@ -87,36 +111,51 @@ func NewFixture(t *testing.T, inventory map[string]int) Fixture {
 		RETURNING id::text`, "Test Event", venue).Scan(&eventID); err != nil {
 		t.Fatalf("insert event: %v", err)
 	}
-	for code, qty := range inventory {
-		info, ok := tier.Lookup(code)
-		if !ok {
-			t.Fatalf("unknown tier %s", code)
-		}
+	for _, c := range categories {
 		if _, err := db.Exec(ctx, `
-			INSERT INTO ticket_inventory (event_id, tier, price_cents, total_quantity, available_quantity)
-			VALUES ($1, $2, $3, $4, $4)`, eventID, code, info.PriceCents, qty); err != nil {
+			INSERT INTO ticket_inventory (event_id, tier, display_name, price_cents, total_quantity, available_quantity)
+			VALUES ($1, $2, $3, $4, $5, $5)`, eventID, c.Code, c.DisplayName, c.PriceCents, c.Quantity); err != nil {
 			t.Fatalf("insert inventory: %v", err)
 		}
 	}
 
 	f := Fixture{Pool: db, EventID: eventID, UserID: userPrefix + eventID}
 	t.Cleanup(func() {
-		steps := []struct{ sql, arg string }{
-			{`DELETE FROM idempotency_records WHERE mock_user_id = $1`, f.UserID},
-			// Another fixture's user may have booked this event.
-			{`DELETE FROM idempotency_records WHERE booking_id IN (SELECT id FROM bookings WHERE event_id = $1)`, eventID},
-			{`DELETE FROM task_queue WHERE metadata->'data'->>'bookingId' IN (SELECT id::text FROM bookings WHERE event_id = $1)`, eventID},
-			{`DELETE FROM bookings WHERE event_id = $1`, eventID},
-			{`DELETE FROM ticket_inventory WHERE event_id = $1`, eventID},
-			{`DELETE FROM events WHERE id = $1`, eventID},
+		if _, err := db.Exec(context.Background(),
+			`DELETE FROM idempotency_records WHERE mock_user_id = $1`, f.UserID); err != nil {
+			t.Errorf("cleanup idempotency records: %v", err)
 		}
-		for _, s := range steps {
-			if _, err := db.Exec(context.Background(), s.sql, s.arg); err != nil {
-				t.Errorf("cleanup %q: %v", s.sql, err)
-			}
-		}
+		deleteEvent(t, db, eventID)
 	})
 	return f
+}
+
+// Venue is the venue of this scope's fixtures. An event created through the
+// API with this venue is swept if a run is interrupted; register it with
+// CleanupEvent too.
+func Venue() string { return venue }
+
+// CleanupEvent deletes an event and everything booked on it when the test ends.
+func CleanupEvent(t *testing.T, eventID string) {
+	t.Helper()
+	db := Pool(t)
+	t.Cleanup(func() { deleteEvent(t, db, eventID) })
+}
+
+func deleteEvent(t *testing.T, db *pgxpool.Pool, eventID string) {
+	steps := []string{
+		// Another fixture's user may have booked this event.
+		`DELETE FROM idempotency_records WHERE booking_id IN (SELECT id FROM bookings WHERE event_id = $1)`,
+		`DELETE FROM task_queue WHERE metadata->'data'->>'bookingId' IN (SELECT id::text FROM bookings WHERE event_id = $1)`,
+		`DELETE FROM bookings WHERE event_id = $1`,
+		`DELETE FROM ticket_inventory WHERE event_id = $1`,
+		`DELETE FROM events WHERE id = $1`,
+	}
+	for _, sql := range steps {
+		if _, err := db.Exec(context.Background(), sql, eventID); err != nil {
+			t.Errorf("cleanup %q: %v", sql, err)
+		}
+	}
 }
 
 // Available returns the tickets left in a tier.

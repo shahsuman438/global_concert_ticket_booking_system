@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 )
 
 type service struct {
@@ -115,9 +116,9 @@ func lockInventory(ctx context.Context, tx Tx, eventID string, lines []Item) (In
 func checkAvailability(lines []Item, inv Inventory) error {
 	var short []Shortage
 	for _, line := range lines {
-		available := inv.Tiers[line.Tier].Available
-		if available < line.Quantity {
-			short = append(short, Shortage{Tier: line.Tier, Available: available})
+		stock := inv.Tiers[line.Tier]
+		if stock.Available < line.Quantity {
+			short = append(short, Shortage{Tier: line.Tier, Available: stock.Available, DisplayName: stock.DisplayName})
 		}
 	}
 	if len(short) > 0 {
@@ -218,4 +219,44 @@ func replay(ctx context.Context, tx Tx, req Request, hash string) (Result, error
 		return Result{}, errors.New("idempotency record has no stored response")
 	}
 	return Result{Status: rec.Status, Body: rec.Body, Replayed: true}, nil
+}
+
+type adminService struct {
+	repo AdminRepository
+}
+
+// NewAdminService returns the service of the admin booking pages.
+func NewAdminService(repo AdminRepository) AdminService {
+	return &adminService{repo: repo}
+}
+
+func (s *adminService) Search(ctx context.Context, f SearchFilter) (SearchPage, error) {
+	bookings, err := s.repo.SearchBookings(ctx, f)
+	if err != nil {
+		return SearchPage{}, err
+	}
+	page := SearchPage{Bookings: bookings, More: len(bookings) > f.Limit}
+	if page.More {
+		page.Bookings = bookings[:f.Limit]
+	}
+	for i := range page.Bookings {
+		completeAdminBooking(&page.Bookings[i])
+	}
+	return page, nil
+}
+
+func (s *adminService) Get(ctx context.Context, id string) (AdminBooking, error) {
+	b, err := s.repo.AdminBooking(ctx, id)
+	if err != nil {
+		return AdminBooking{}, err
+	}
+	completeAdminBooking(&b)
+	return b, nil
+}
+
+// completeAdminBooking puts the items in the order of Lines, which is the order
+// printed tickets are numbered in, so a reprint is identical.
+func completeAdminBooking(b *AdminBooking) {
+	slices.SortFunc(b.Items, func(x, y AdminItem) int { return CompareTiers(x.Tier, y.Tier) })
+	b.TicketCount = TicketCount(b.Items)
 }

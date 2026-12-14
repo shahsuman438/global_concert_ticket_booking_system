@@ -118,7 +118,7 @@ func TestCreateBookingRejectsBadInput(t *testing.T) {
 		{"string quantity", strings.Replace(validBody, `"quantity":2`, `"quantity":"2"`, 1), "k", CodeInvalidRequest},
 		{"missing quantity", strings.Replace(validBody, `"quantity":2,`, ``, 1), "k", CodeInvalidRequest},
 		{"quantity too large", strings.Replace(validBody, `"quantity":2`, `"quantity":11`, 1), "k", CodeInvalidRequest},
-		{"unknown tier", strings.Replace(validBody, `"VIP"`, `"BALCONY"`, 1), "k", CodeInvalidRequest},
+		{"malformed tier", strings.Replace(validBody, `"VIP"`, `"balcony box"`, 1), "k", CodeInvalidRequest},
 		{"missing key", validBody, "", CodeMissingIdempotencyKey},
 		{"key too long", validBody, strings.Repeat("k", 256), CodeInvalidIdempotencyKey},
 	}

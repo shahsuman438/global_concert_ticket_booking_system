@@ -15,6 +15,8 @@ type Error = common.Error
 type Shortage struct {
 	Tier      string `json:"tier"`
 	Available int    `json:"available"`
+	// DisplayName names the tier in the message. It is not sent in details.
+	DisplayName string `json:"-"`
 }
 
 const (
@@ -56,7 +58,10 @@ func InvalidRequest(format string, args ...any) *Error {
 func InsufficientInventory(short ...Shortage) *Error {
 	msgs := make([]string, len(short))
 	for i, s := range short {
-		name := tier.DisplayName(s.Tier)
+		name := s.DisplayName
+		if name == "" {
+			name = tier.DisplayName(s.Tier)
+		}
 		switch s.Available {
 		case 0:
 			msgs[i] = fmt.Sprintf("%s tickets are sold out.", name)

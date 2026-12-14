@@ -1,0 +1,214 @@
+/*
+ * Printed concert tickets (spec 05 A4): 5.5 × 2 in each, a 4 in main body and
+ * a 1.5 in stub behind a dashed perforation, four to a Letter or A4 page.
+ * Black on white; nothing depends on colour, so greyscale and "no
+ * backgrounds" print the same. Sizes are in in and pt, not px.
+ */
+
+.print-page {
+  padding: 0.5in;
+  background: #e9e9ee;
+  min-height: 100vh;
+}
+
+.print-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  max-width: 5.5in;
+  margin: 0 auto 1rem;
+}
+
+.print-heading {
+  max-width: 5.5in;
+  margin: 0 auto 1rem;
+  font-size: 1.125rem;
+}
+
+.ticket-sheet {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25in;
+}
+
+.ticket {
+  width: 5.5in;
+  height: 2in;
+  display: grid;
+  grid-template-columns: 4in 1.5in;
+  border: 1pt solid #000;
+  background: #fff;
+  color: #000;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  font-size: 9pt;
+  line-height: 1.25;
+  overflow: hidden;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.ticket p,
+.ticket h2,
+.ticket dl,
+.ticket dd {
+  margin: 0;
+}
+
+.ticket__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2pt;
+  padding: 0.12in 0.16in;
+  border-right: 1.5pt dashed #000;
+  min-width: 0;
+}
+
+.ticket__top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ticket__admit {
+  font-size: 7.5pt;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+}
+
+/* The tint is decoration only: the border and text carry the category. */
+.ticket__category-band {
+  border: 1pt solid #000;
+  padding: 0 5pt;
+  font-size: 8pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: #e6e6fa;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+  max-width: 2in;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket__event {
+  font-size: 16pt;
+  font-weight: 800;
+  line-height: 1.1;
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket__event--long {
+  font-size: 11pt;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.ticket__venue {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket__when {
+  font-size: 10pt;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.ticket__details > div {
+  display: flex;
+  gap: 4pt;
+}
+
+.ticket__details dt {
+  width: 0.6in;
+  flex: none;
+  font-size: 7pt;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  line-height: 1.6;
+}
+
+.ticket__booking {
+  font-size: 7pt;
+}
+
+.ticket__terms {
+  margin-top: auto !important;
+  font-size: 7pt;
+  font-style: italic;
+}
+
+.ticket__mono {
+  font-family: ui-monospace, Consolas, 'Courier New', monospace;
+}
+
+.ticket__stub {
+  display: flex;
+  flex-direction: column;
+  gap: 1pt;
+  padding: 0.12in 0.1in;
+  font-size: 8pt;
+  min-width: 0;
+}
+
+.ticket__stub p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ticket__stub .ticket__stub-event {
+  font-size: 9pt;
+  font-weight: 700;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin: 2pt 0 !important;
+}
+
+.ticket__stub-category {
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+@page {
+  margin: 0.5in;
+}
+
+@media print {
+  body {
+    background: #fff;
+  }
+
+  .print-controls,
+  .print-heading {
+    display: none;
+  }
+
+  .print-page {
+    padding: 0;
+    background: none;
+    min-height: 0;
+  }
+
+  /* Block layout fragments reliably: tickets that do not fit move to the next page. */
+  .ticket-sheet {
+    display: block;
+  }
+
+  .ticket {
+    margin: 0 auto 0.25in;
+  }
+}

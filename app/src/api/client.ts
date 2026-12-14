@@ -63,8 +63,11 @@ function toApiError(res: Response, body: unknown): ApiError {
 
 // ─── Reads: safe to repeat, so retried ───────────────────────────────────────
 
-/** Sends one GET request, aborted by `signal` or after READ_TIMEOUT_MS. */
-async function getOnce<T>(path: string, signal?: AbortSignal): Promise<T> {
+/**
+ * Sends one request, aborted by `signal` or after READ_TIMEOUT_MS, and returns
+ * its JSON body. Throws ApiError for an error status.
+ */
+export async function requestJson<T>(path: string, init: RequestInit = {}, signal?: AbortSignal): Promise<T> {
   // An abort during the retry delay would otherwise go unnoticed.
   signal?.throwIfAborted()
 
@@ -74,7 +77,7 @@ async function getOnce<T>(path: string, signal?: AbortSignal): Promise<T> {
   const timer = setTimeout(abort, READ_TIMEOUT_MS)
 
   try {
-    const res = await fetch(`${API_BASE_URL}${path}`, { signal: controller.signal })
+    const res = await fetch(`${API_BASE_URL}${path}`, { ...init, signal: controller.signal })
     const body = await readJson(res)
     if (!res.ok) throw toApiError(res, body)
     // The response is trusted to match the API's documented shape.
@@ -98,17 +101,25 @@ function retryDelayMs(attempt: number): number {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** Sends a GET request, retrying it up to READ_RETRIES times when that may help. */
-async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+/**
+ * Runs `send`, then again up to READ_RETRIES times when that may help. Only for
+ * requests that are safe to repeat.
+ */
+export async function withRetries<T>(send: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await getOnce<T>(path, signal)
+      return await send()
     } catch (err) {
       const isLastAttempt = attempt === READ_RETRIES
       if (isLastAttempt || signal?.aborted || !isWorthRetrying(err)) throw err
       await sleep(retryDelayMs(attempt))
     }
   }
+}
+
+/** Sends a GET request, retrying it when that may help. */
+function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return withRetries(() => requestJson<T>(path, {}, signal), signal)
 }
 
 // ─── Bookings: never retried here, and never throw ───────────────────────────

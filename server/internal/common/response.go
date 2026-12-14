@@ -40,6 +40,13 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// WriteNoStoreJSON sends v as JSON that no cache may keep, for responses that
+// hold personal data or admin-only figures.
+func WriteNoStoreJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, status, v)
+}
+
 // WriteError sends an error. Errors are never cached.
 func WriteError(w http.ResponseWriter, status int, code, message string) {
 	writeErrorDetail(w, status, errorDetail{Code: code, Message: message})

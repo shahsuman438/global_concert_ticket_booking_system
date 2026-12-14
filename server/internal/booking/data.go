@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"concert-booking/server/internal/common"
 )
 
 // Item is the quantity requested from one tier.
@@ -146,8 +148,107 @@ type Inventory struct {
 	Started bool
 }
 
-// Stock is the price and remaining quantity of one tier.
+// Stock is the name, price and remaining quantity of one tier.
 type Stock struct {
-	PriceCents int
-	Available  int
+	DisplayName string
+	PriceCents  int
+	Available   int
+}
+
+// ─── Administration ──────────────────────────────────────────────────────────
+
+// SearchRequest is the body of an admin booking search. It is a POST body, not
+// a query string, so that a searched email never appears in a URL or log.
+type SearchRequest struct {
+	EventID string `json:"eventId"`
+	// Query is a booking ID, the start of one, or part of an email address.
+	Query  string `json:"query"`
+	Status string `json:"status"`
+	Limit  int    `json:"limit"`
+	Cursor string `json:"cursor"`
+}
+
+// SearchFilter selects a page of bookings, newest first. Zero values mean no
+// filter. Personal data: never log it.
+type SearchFilter struct {
+	EventID string
+	Status  string
+	// Match holds the forms the query may take. A booking matching any of
+	// them is selected. Nil means no query.
+	Match *QueryMatch
+	After *SearchPosition
+	Limit int
+	// Search identifies the search for cursors, which belong to one search.
+	Search string
+}
+
+// QueryMatch is what a search query may be. Empty fields do not apply.
+type QueryMatch struct {
+	// ID is a whole booking ID.
+	ID string
+	// IDFrom and IDTo bound the IDs that start with a typed prefix.
+	IDFrom, IDTo string
+	// Email is a lowercase substring of the email address.
+	Email string
+}
+
+// SearchPosition is a booking's place in the newest-first order.
+type SearchPosition struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+// AdminItem is one category of a booking, with the category's name.
+type AdminItem struct {
+	Tier           string `json:"tier"`
+	DisplayName    string `json:"displayName"`
+	Quantity       int    `json:"quantity"`
+	UnitPriceCents int    `json:"unitPriceCents"`
+	LineTotalCents int    `json:"lineTotalCents"`
+}
+
+// AdminBooking is a booking as the admin sees it, with its event. It holds the
+// customer's email: only admin routes may send it.
+type AdminBooking struct {
+	ID        string    `json:"id"`
+	EventID   string    `json:"eventId"`
+	EventName string    `json:"eventName"`
+	Venue     string    `json:"venue"`
+	StartsAt  time.Time `json:"startsAt"`
+	TimeZone  string    `json:"timeZone"`
+	// Email is nil for bookings made before emails were collected.
+	Email *string `json:"email"`
+	// Items are in the order of Lines, which numbers printed tickets.
+	Items           []AdminItem `json:"items"`
+	TicketCount     int         `json:"ticketCount"`
+	TotalPriceCents int         `json:"totalPriceCents"`
+	Status          string      `json:"status"`
+	CreatedAt       time.Time   `json:"createdAt"`
+}
+
+// SearchPage is one page of bookings.
+type SearchPage struct {
+	Bookings []AdminBooking
+	More     bool
+}
+
+// CodeBookingNotFound is returned for an unknown booking.
+const CodeBookingNotFound = "BOOKING_NOT_FOUND"
+
+// ErrBookingNotFound is returned for an unknown booking.
+var ErrBookingNotFound = &Error{Kind: common.KindNotFound, Code: CodeBookingNotFound,
+	Message: "The booking does not exist."}
+
+// AdminRepository reads bookings for the admin.
+type AdminRepository interface {
+	// SearchBookings returns up to f.Limit+1 bookings matching f, newest first.
+	SearchBookings(ctx context.Context, f SearchFilter) ([]AdminBooking, error)
+	// AdminBooking returns one booking, or ErrBookingNotFound.
+	AdminBooking(ctx context.Context, id string) (AdminBooking, error)
+}
+
+// AdminService is the business logic of the admin booking pages.
+type AdminService interface {
+	Search(ctx context.Context, f SearchFilter) (SearchPage, error)
+	Get(ctx context.Context, id string) (AdminBooking, error)
 }

@@ -10,6 +10,8 @@ import { parseSearch } from './search'
 
 // Booking code is downloaded only when an event is opened.
 const EventPage = lazy(() => import('./pages/EventPage'))
+// Admin code is downloaded only for /admin pages; customers never fetch it.
+const AdminApp = lazy(() => import('./admin/AdminApp'))
 
 export default function App() {
   const mockUserId = useMockUserId()
@@ -22,6 +24,16 @@ export default function App() {
   useEffect(() => {
     if (route.page === 'unknown') navigate(ROUTES.notFound, { replace: true })
   }, [route.page])
+
+  if (route.page === 'admin') {
+    return (
+      <ChunkErrorBoundary>
+        <Suspense fallback={<p role="status">Loading admin…</p>}>
+          <AdminApp view={route.view} />
+        </Suspense>
+      </ChunkErrorBoundary>
+    )
+  }
 
   return (
     <main className="container">

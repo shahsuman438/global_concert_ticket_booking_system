@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -17,6 +18,9 @@ import (
 )
 
 func TestMain(m *testing.M) { testdb.Main(m, "contract") }
+
+// adminKey is the admin login key in these tests.
+const adminKey = "contract-test-admin-key"
 
 func newApp(pool *pgxpool.Pool) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -29,6 +33,11 @@ func newApp(pool *pgxpool.Pool) http.Handler {
 			event.NewController(events, logger),
 			booking.NewController(bookings, logger),
 		},
-		CORSOrigins: []string{"http://app.example"},
+		AdminControllers: []httpapi.Controller{
+			event.NewAdminController(event.NewAdminService(event.NewAdminRepository(pool), time.Now), logger),
+			booking.NewAdminController(booking.NewAdminService(booking.NewAdminRepository(pool)), logger),
+		},
+		AdminLoginKey: adminKey,
+		CORSOrigins:   []string{"http://app.example"},
 	})
 }

@@ -35,7 +35,7 @@ func TestRepositoryLoadsTheTicket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Line{{Tier: "VIP", Quantity: 2, UnitPriceCents: 10000}, {Tier: "GA", Quantity: 1, UnitPriceCents: 1000}}
+	want := []Line{{DisplayName: "VIP", Quantity: 2, UnitPriceCents: 10000}, {DisplayName: "General Admission", Quantity: 1, UnitPriceCents: 1000}}
 	if got.Email != address || got.EventName != "Test Event" || got.TotalPriceCents != 21000 || !slices.Equal(got.Lines, want) {
 		t.Fatalf("got %+v", got)
 	}

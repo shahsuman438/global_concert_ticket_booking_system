@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"concert-booking/server/internal/tasks"
-	"concert-booking/server/internal/tier"
 )
 
 // ConfirmationHandler handles tasks.BookingConfirmationEmail.
@@ -48,7 +47,7 @@ func body(t Ticket) string {
 		t.BookingID, t.EventName, t.Venue, t.StartsAt.UTC().Format(time.RFC1123))
 	for _, l := range t.Lines {
 		fmt.Fprintf(&b, "%d x %s at %s = %s\n",
-			l.Quantity, tier.DisplayName(l.Tier), dollars(l.UnitPriceCents), dollars(l.Quantity*l.UnitPriceCents))
+			l.Quantity, l.DisplayName, dollars(l.UnitPriceCents), dollars(l.Quantity*l.UnitPriceCents))
 	}
 	fmt.Fprintf(&b, "\nTotal paid: %s\n", dollars(t.TotalPriceCents))
 	return b.String()

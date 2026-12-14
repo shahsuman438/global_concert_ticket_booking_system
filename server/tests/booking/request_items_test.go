@@ -2,6 +2,7 @@ package booking_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -13,6 +14,15 @@ func itemsRequest(items ...Item) Request {
 	r.Tier, r.Quantity = "", 0
 	r.Items = items
 	return r
+}
+
+// categories returns n one-ticket items of distinct custom categories.
+func categories(n int) []Item {
+	items := make([]Item, n)
+	for i := range items {
+		items[i] = Item{Tier: fmt.Sprintf("CAT_%02d", i), Quantity: 1}
+	}
+	return items
 }
 
 func TestValidateItemsAndEmail(t *testing.T) {
@@ -30,10 +40,12 @@ func TestValidateItemsAndEmail(t *testing.T) {
 		{"total 10", itemsRequest(vip, ga), "", true},
 		{"total 11", itemsRequest(vip, Item{Tier: "GA", Quantity: 6}), "", false},
 		{"empty items", itemsRequest([]Item{}...), "", false},
-		{"four items", itemsRequest(Item{Tier: "VIP", Quantity: 1}, Item{Tier: "GA", Quantity: 1}, Item{Tier: "FRONT_ROW", Quantity: 1}, Item{Tier: "VIP", Quantity: 1}), "", false},
+		{"ten categories", itemsRequest(categories(10)...), "", true},
+		{"eleven categories", itemsRequest(categories(11)...), "", false},
 		{"repeated tier", itemsRequest(Item{Tier: "VIP", Quantity: 1}, Item{Tier: "VIP", Quantity: 1}), "", false},
 		{"zero quantity", itemsRequest(vip, Item{Tier: "GA", Quantity: 0}), "", false},
-		{"unknown tier", itemsRequest(Item{Tier: "BALCONY", Quantity: 1}), "", false},
+		{"custom category", itemsRequest(Item{Tier: "BALCONY", Quantity: 1}), "", true},
+		{"malformed category", itemsRequest(Item{Tier: "Balcony", Quantity: 1}), "", false},
 		{"items and tier", withBothForms, "", false},
 		{"email", validRequest(), "fan+tickets@mail.example.com", true},
 		{"email 254", validRequest(), strings.Repeat("a", 64) + "@" + strings.Repeat("b", 185) + ".com", true},
@@ -97,5 +109,32 @@ func TestHashItems(t *testing.T) {
 	b.Email = "fan@example.com"
 	if a.Hash() == b.Hash() {
 		t.Fatal("hash did not change with the email")
+	}
+}
+
+// The original tiers keep their order, so stored request hashes still match;
+// other categories follow by code, whatever order the client sent.
+func TestLinesOrderKnownTiersFirstThenCodes(t *testing.T) {
+	r := itemsRequest(
+		Item{Tier: "BALCONY", Quantity: 1}, Item{Tier: "GA", Quantity: 1},
+		Item{Tier: "AISLE", Quantity: 1}, Item{Tier: "VIP", Quantity: 1},
+		Item{Tier: "FRONT_ROW", Quantity: 1},
+	)
+	var got []string
+	for _, line := range r.Lines() {
+		got = append(got, line.Tier)
+	}
+	want := "VIP,FRONT_ROW,GA,AISLE,BALCONY"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("order = %v, want %s", got, want)
+	}
+
+	reordered := itemsRequest(
+		Item{Tier: "VIP", Quantity: 1}, Item{Tier: "AISLE", Quantity: 1},
+		Item{Tier: "FRONT_ROW", Quantity: 1}, Item{Tier: "BALCONY", Quantity: 1},
+		Item{Tier: "GA", Quantity: 1},
+	)
+	if r.Hash() != reordered.Hash() {
+		t.Fatal("hash must not depend on item order")
 	}
 }

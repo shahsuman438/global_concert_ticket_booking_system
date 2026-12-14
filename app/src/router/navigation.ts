@@ -3,15 +3,26 @@ import { ROUTES } from '../constants'
 
 // ─── Routes ──────────────────────────────────────────────────────────────────
 
+/** The admin pages, all under /admin. */
+export type AdminView =
+  | { name: 'dashboard' }
+  | { name: 'newEvent' }
+  | { name: 'event'; eventId: string }
+  | { name: 'bookings' }
+  | { name: 'print'; bookingId: string }
+
 export type Route =
   | { page: 'home' }
   | { page: 'event'; eventId: string }
+  | { page: 'admin'; view: AdminView }
   | { page: 'notFound' }
   /** A path the app has no page for. It is redirected to ROUTES.notFound. */
   | { page: 'unknown' }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const EVENT_PATH_PATTERN = /^\/events\/([^/]+)$/
+const ADMIN_EVENT_PATTERN = /^\/admin\/events\/([^/]+)$/
+const ADMIN_PRINT_PATTERN = /^\/admin\/bookings\/([^/]+)\/print$/
 
 /** Removes trailing slashes, except from "/" itself. */
 function withoutTrailingSlash(pathname: string): string {
@@ -28,7 +39,22 @@ export function matchRoute(pathname: string): Route {
   if (eventId && UUID_PATTERN.test(eventId)) {
     return { page: 'event', eventId: eventId.toLowerCase() }
   }
-  return { page: 'unknown' }
+  const view = matchAdminView(path)
+  return view ? { page: 'admin', view } : { page: 'unknown' }
+}
+
+/** Maps an /admin path to its view, or null if there is none. */
+function matchAdminView(path: string): AdminView | null {
+  if (path === ROUTES.admin) return { name: 'dashboard' }
+  if (path === ROUTES.adminNewEvent) return { name: 'newEvent' }
+  if (path === ROUTES.adminBookings) return { name: 'bookings' }
+
+  const eventId = ADMIN_EVENT_PATTERN.exec(path)?.[1]
+  if (eventId && UUID_PATTERN.test(eventId)) return { name: 'event', eventId: eventId.toLowerCase() }
+
+  const bookingId = ADMIN_PRINT_PATTERN.exec(path)?.[1]
+  if (bookingId && UUID_PATTERN.test(bookingId)) return { name: 'print', bookingId: bookingId.toLowerCase() }
+  return null
 }
 
 // ─── History entries ─────────────────────────────────────────────────────────

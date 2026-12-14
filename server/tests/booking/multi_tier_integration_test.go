@@ -79,7 +79,7 @@ func TestBookSeveralTiersIsAllOrNothing(t *testing.T) {
 	if !errors.As(err, &de) || de.Code != CodeInsufficientInventory {
 		t.Fatalf("want INSUFFICIENT_INVENTORY, got %v", err)
 	}
-	want := []Shortage{{Tier: "VIP", Available: 1}, {Tier: "FRONT_ROW", Available: 0}}
+	want := []Shortage{{Tier: "VIP", Available: 1, DisplayName: "VIP"}, {Tier: "FRONT_ROW", Available: 0, DisplayName: "Front Row"}}
 	details, _ := de.Details.([]Shortage)
 	if len(details) != 2 || details[0] != want[0] || details[1] != want[1] {
 		t.Fatalf("details = %+v, want %+v", de.Details, want)

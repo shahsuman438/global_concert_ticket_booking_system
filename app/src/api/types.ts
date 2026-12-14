@@ -1,4 +1,8 @@
-export type TierCode = 'VIP' | 'FRONT_ROW' | 'GA'
+/**
+ * A ticket category's code. The original tiers are VIP, FRONT_ROW and GA; an
+ * admin can create others, so any code the API returns is valid.
+ */
+export type TierCode = string
 
 export interface Tier {
   tier: TierCode

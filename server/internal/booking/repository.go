@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -119,7 +120,7 @@ func (t *transaction) StoredResponse(ctx context.Context, userID, key string) (S
 //     PostgreSQL, not in process memory.
 func (t *transaction) LockInventory(ctx context.Context, eventID string, tiers []string) (Inventory, error) {
 	rows, err := t.tx.Query(ctx, `
-		SELECT i.tier, i.price_cents, i.available_quantity, e.starts_at <= now()
+		SELECT i.tier, i.display_name, i.price_cents, i.available_quantity, e.starts_at <= now()
 		FROM ticket_inventory i
 		JOIN events e ON e.id = i.event_id
 		WHERE i.event_id = $1 AND i.tier = ANY($2)
@@ -135,7 +136,7 @@ func (t *transaction) LockInventory(ctx context.Context, eventID string, tiers [
 	for rows.Next() {
 		var code string
 		var stock Stock
-		if err := rows.Scan(&code, &stock.PriceCents, &stock.Available, &inv.Started); err != nil {
+		if err := rows.Scan(&code, &stock.DisplayName, &stock.PriceCents, &stock.Available, &inv.Started); err != nil {
 			return Inventory{}, fmt.Errorf("scan inventory: %w", err)
 		}
 		inv.Tiers[code] = stock
@@ -198,4 +199,148 @@ func (t *transaction) SaveResponse(ctx context.Context, userID, key, bookingID s
 		return nil, fmt.Errorf("store idempotent response: %w", err)
 	}
 	return stored, nil
+}
+
+// ─── Administration ──────────────────────────────────────────────────────────
+
+type adminRepository struct {
+	pool *pgxpool.Pool
+}
+
+// NewAdminRepository reads bookings for the admin from PostgreSQL.
+func NewAdminRepository(pool *pgxpool.Pool) AdminRepository {
+	return &adminRepository{pool: pool}
+}
+
+// likeEscaper makes LIKE treat its wildcards literally.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+const adminBookingSelect = `
+	SELECT b.id::text, b.event_id::text, e.name, e.venue, e.starts_at, e.time_zone,
+	       b.customer_email, b.total_price_cents, b.status, b.created_at
+	FROM bookings b
+	JOIN events e ON e.id = b.event_id`
+
+// searchSQL builds the page query from only the filters in use. Newest first
+// uses bookings_created_idx, or bookings_event_created_idx for one event; an ID
+// prefix is a range on the primary key and an email part uses the trigram
+// index.
+func searchSQL(f SearchFilter) (string, []any) {
+	var args []any
+	arg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	where := []string{"true"}
+	if f.EventID != "" {
+		where = append(where, "b.event_id = "+arg(f.EventID)+"::uuid")
+	}
+	if f.Status != "" {
+		where = append(where, "b.status = "+arg(f.Status))
+	}
+	if m := f.Match; m != nil {
+		var alts []string
+		if m.ID != "" {
+			alts = append(alts, "b.id = "+arg(m.ID)+"::uuid")
+		}
+		if m.IDFrom != "" {
+			alts = append(alts, "b.id BETWEEN "+arg(m.IDFrom)+"::uuid AND "+arg(m.IDTo)+"::uuid")
+		}
+		if m.Email != "" {
+			alts = append(alts, "lower(b.customer_email) LIKE "+arg("%"+likeEscaper.Replace(m.Email)+"%")+` ESCAPE '\'`)
+		}
+		where = append(where, "("+strings.Join(alts, " OR ")+")")
+	}
+	if f.After != nil {
+		where = append(where, "(b.created_at, b.id) < ("+arg(f.After.CreatedAt)+", "+arg(f.After.ID)+"::uuid)")
+	}
+	return adminBookingSelect + `
+		WHERE ` + strings.Join(where, " AND ") + `
+		ORDER BY b.created_at DESC, b.id DESC
+		LIMIT ` + arg(f.Limit+1), args
+}
+
+func (r *adminRepository) SearchBookings(ctx context.Context, f SearchFilter) ([]AdminBooking, error) {
+	sql, args := searchSQL(f)
+	rows, err := r.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search bookings: %w", err)
+	}
+	bookings, err := scanAdminBookings(rows)
+	if err != nil {
+		return nil, err
+	}
+	return bookings, r.addItems(ctx, bookings)
+}
+
+func (r *adminRepository) AdminBooking(ctx context.Context, id string) (AdminBooking, error) {
+	rows, err := r.pool.Query(ctx, adminBookingSelect+` WHERE b.id = $1`, id)
+	if err != nil {
+		return AdminBooking{}, fmt.Errorf("load booking: %w", err)
+	}
+	bookings, err := scanAdminBookings(rows)
+	if err != nil {
+		return AdminBooking{}, err
+	}
+	if len(bookings) == 0 {
+		return AdminBooking{}, ErrBookingNotFound
+	}
+	if err := r.addItems(ctx, bookings); err != nil {
+		return AdminBooking{}, err
+	}
+	return bookings[0], nil
+}
+
+func scanAdminBookings(rows pgx.Rows) ([]AdminBooking, error) {
+	defer rows.Close()
+	bookings := []AdminBooking{}
+	for rows.Next() {
+		var b AdminBooking
+		if err := rows.Scan(&b.ID, &b.EventID, &b.EventName, &b.Venue, &b.StartsAt, &b.TimeZone,
+			&b.Email, &b.TotalPriceCents, &b.Status, &b.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan booking: %w", err)
+		}
+		b.Items = []AdminItem{}
+		bookings = append(bookings, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read bookings: %w", err)
+	}
+	return bookings, nil
+}
+
+// addItems loads the items of all the bookings in one query.
+func (r *adminRepository) addItems(ctx context.Context, bookings []AdminBooking) error {
+	if len(bookings) == 0 {
+		return nil
+	}
+	index := make(map[string]int, len(bookings))
+	ids := make([]string, len(bookings))
+	for i, b := range bookings {
+		index[b.ID] = i
+		ids[i] = b.ID
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT bi.booking_id::text, bi.tier, inv.display_name, bi.quantity, bi.unit_price_cents
+		FROM booking_items bi
+		JOIN ticket_inventory inv ON inv.event_id = bi.event_id AND inv.tier = bi.tier
+		WHERE bi.booking_id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return fmt.Errorf("load booking items: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var it AdminItem
+		if err := rows.Scan(&id, &it.Tier, &it.DisplayName, &it.Quantity, &it.UnitPriceCents); err != nil {
+			return fmt.Errorf("scan booking item: %w", err)
+		}
+		it.LineTotalCents = it.Quantity * it.UnitPriceCents
+		b := &bookings[index[id]]
+		b.Items = append(b.Items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read booking items: %w", err)
+	}
+	return nil
 }

@@ -28,7 +28,12 @@ type Deps struct {
 	Logger      *slog.Logger
 	DB          Pinger
 	Controllers []Controller
-	CORSOrigins []string
+	// AdminControllers add routes under /api/admin/, which require AdminLoginKey.
+	AdminControllers []Controller
+	// AdminLoginKey enables the admin API if it has at least MinAdminLoginKeyLength
+	// characters.
+	AdminLoginKey string
+	CORSOrigins   []string
 }
 
 type healthBody struct {
@@ -49,12 +54,39 @@ func NewRouter(d Deps) http.Handler {
 	for _, c := range d.Controllers {
 		c.Register(mux)
 	}
+	mux.Handle("/api/admin/", requireAdmin(d.AdminLoginKey, adminMux(d.AdminControllers)))
+	logAdminStatus(d.Logger, d.AdminLoginKey)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		common.WriteError(w, http.StatusNotFound, "NOT_FOUND", "route not found")
 	})
 
 	return recoverer(d.Logger, requestLogger(d.Logger, cors(d.CORSOrigins, mux)))
+}
+
+// logAdminStatus says at startup why the admin API is off, so that a key that
+// is too short does not fail silently. It never logs the key itself.
+func logAdminStatus(logger *slog.Logger, key string) {
+	switch n := len(key); {
+	case n == 0:
+		logger.Info("admin API disabled: ADMIN_LOGIN_KEY is not set")
+	case n < MinAdminLoginKeyLength:
+		logger.Warn("admin API disabled: ADMIN_LOGIN_KEY is too short",
+			"length", n, "minimum", MinAdminLoginKeyLength)
+	}
+}
+
+// adminMux holds the admin routes, which are reached only after the key
+// check.
+func adminMux(controllers []Controller) http.Handler {
+	mux := http.NewServeMux()
+	for _, c := range controllers {
+		c.Register(mux)
+	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		common.WriteError(w, http.StatusNotFound, common.CodeNotFound, "route not found")
+	})
+	return mux
 }
 
 // health godoc

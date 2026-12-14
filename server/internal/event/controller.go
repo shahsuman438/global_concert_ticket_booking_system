@@ -233,3 +233,176 @@ func decodeCursor(s string) (cursor, bool) {
 	}
 	return c, true
 }
+
+// ─── Administration ──────────────────────────────────────────────────────────
+
+const (
+	maxCreateBodyBytes = 64 << 10 // 64 KiB
+	// adminFilterScope keeps admin and catalog cursors apart: their orders differ.
+	adminFilterScope = "admin"
+)
+
+type adminEventList struct {
+	Events     []AdminEvent `json:"events"`
+	NextCursor *string      `json:"nextCursor"`
+}
+
+type adminEventBody struct {
+	Event AdminEventDetail `json:"event"`
+}
+
+// AdminController serves the event administration routes. They are mounted
+// behind the admin login key check, and nothing they send is cached.
+type AdminController struct {
+	service AdminService
+	logger  *slog.Logger
+}
+
+// NewAdminController returns a controller for event administration.
+func NewAdminController(s AdminService, logger *slog.Logger) *AdminController {
+	return &AdminController{service: s, logger: logger}
+}
+
+// Register adds the event administration routes to mux.
+func (c *AdminController) Register(mux *http.ServeMux) {
+	routes := common.Routes(mux)
+	routes.Get("/api/admin/events", c.listEvents())
+	routes.Get("/api/admin/events/{id}", c.getEvent())
+	routes.Post("/api/admin/events", c.createEvent())
+}
+
+// listAdminEvents godoc
+//
+//	@Summary		List all events with sales figures (admin)
+//	@Description	Latest first, past events included. Not cached.
+//	@Tags			admin
+//	@Produce		json
+//	@Security		AdminLoginKey
+//	@Param			limit	query		int		false	"Page size"	minimum(1)	maximum(50)	default(20)
+//	@Param			cursor	query		string	false	"nextCursor of the previous page; belongs to one search"
+//	@Param			q		query		string	false	"Case-insensitive part of the event name"	maxlength(100)
+//	@Success		200		{object}	adminEventList
+//	@Failure		400		{object}	common.errorBody	"INVALID_REQUEST"
+//	@Failure		401		{object}	common.errorBody	"UNAUTHORIZED"
+//	@Failure		500		{object}	common.errorBody	"INTERNAL_ERROR"
+//	@Router			/api/admin/events [get]
+func (c *AdminController) listEvents() http.HandlerFunc {
+	return common.Get(common.Endpoint[AdminFilter, adminListing]{
+		Decode: func(_ http.ResponseWriter, r *http.Request) (AdminFilter, error) {
+			return parseAdminFilter(r.URL.Query())
+		},
+		Call: func(ctx context.Context, f AdminFilter) (adminListing, error) {
+			page, err := c.service.List(ctx, f)
+			return adminListing{filter: f, page: page}, err
+		},
+		Respond:        writeAdminList,
+		Timeout:        readTimeout,
+		Logger:         c.logger,
+		LogMessage:     "list admin events",
+		FailureMessage: "could not load events",
+	})
+}
+
+// getAdminEvent godoc
+//
+//	@Summary		Get one event with figures per ticket category (admin)
+//	@Tags			admin
+//	@Produce		json
+//	@Security		AdminLoginKey
+//	@Param			id	path		string	true	"Event ID"	format(uuid)
+//	@Success		200	{object}	adminEventBody
+//	@Failure		401	{object}	common.errorBody	"UNAUTHORIZED"
+//	@Failure		404	{object}	common.errorBody	"EVENT_NOT_FOUND"
+//	@Failure		500	{object}	common.errorBody	"INTERNAL_ERROR"
+//	@Router			/api/admin/events/{id} [get]
+func (c *AdminController) getEvent() http.HandlerFunc {
+	return common.GetBy(common.Endpoint[string, AdminEventDetail]{
+		Decode: parseID,
+		Call:   c.service.Get,
+		Respond: func(w http.ResponseWriter, e AdminEventDetail) {
+			common.WriteNoStoreJSON(w, http.StatusOK, adminEventBody{Event: e})
+		},
+		Timeout:        readTimeout,
+		Logger:         c.logger,
+		LogMessage:     "get admin event",
+		FailureMessage: "could not load the event",
+	})
+}
+
+// createEvent godoc
+//
+//	@Summary		Create an event and its ticket categories (admin)
+//	@Description	The client generates the ID once per form: sending the same event again returns 200 with the stored event, and different details with that ID are 409. startsAtLocal is the wall-clock time at the venue in timeZone. Prices are integer cents.
+//	@Tags			admin
+//	@Accept			json
+//	@Produce		json
+//	@Security		AdminLoginKey
+//	@Param			request	body		CreateRequest	true	"The event"
+//	@Success		201		{object}	adminEventBody	"Created"
+//	@Success		200		{object}	adminEventBody	"Already created with this ID"
+//	@Failure		400		{object}	common.errorBody	"INVALID_REQUEST"
+//	@Failure		401		{object}	common.errorBody	"UNAUTHORIZED"
+//	@Failure		409		{object}	common.errorBody	"EVENT_EXISTS"
+//	@Failure		500		{object}	common.errorBody	"INTERNAL_ERROR"
+//	@Router			/api/admin/events [post]
+func (c *AdminController) createEvent() http.HandlerFunc {
+	return common.Create(common.Endpoint[NewEvent, Created]{
+		Decode: func(w http.ResponseWriter, r *http.Request) (NewEvent, error) {
+			var req CreateRequest
+			if !common.DecodeJSON(w, r, maxCreateBodyBytes, &req) {
+				return NewEvent{}, invalid("Request body must be a JSON object with id, name, venue, startsAtLocal, timeZone and categories.")
+			}
+			req.Normalize()
+			return req.Validate(c.service.Now())
+		},
+		Call: c.service.Create,
+		Respond: func(w http.ResponseWriter, res Created) {
+			status := http.StatusOK
+			if res.Created {
+				status = http.StatusCreated
+			}
+			common.WriteNoStoreJSON(w, status, adminEventBody{Event: res.Event})
+		},
+		Logger:         c.logger,
+		LogMessage:     "create event",
+		FailureMessage: "could not create the event",
+	})
+}
+
+type adminListing struct {
+	filter AdminFilter
+	page   AdminPage
+}
+
+func writeAdminList(w http.ResponseWriter, l adminListing) {
+	body := adminEventList{Events: l.page.Events}
+	if body.Events == nil {
+		body.Events = []AdminEvent{}
+	}
+	if n := len(body.Events); l.page.More && n > 0 {
+		last := body.Events[n-1]
+		next := encodeCursor(cursor{StartsAt: last.StartsAt, ID: last.ID, Filters: adminFingerprint(l.filter)})
+		body.NextCursor = &next
+	}
+	common.WriteNoStoreJSON(w, http.StatusOK, body)
+}
+
+func parseAdminFilter(params url.Values) (AdminFilter, error) {
+	catalog, err := parseFilter(url.Values{"limit": params["limit"], "q": params["q"]})
+	if err != nil {
+		return AdminFilter{}, err
+	}
+	f := AdminFilter{Query: catalog.Query, Limit: catalog.Limit}
+	if v := params.Get("cursor"); v != "" {
+		c, ok := decodeCursor(v)
+		if !ok || c.Filters != adminFingerprint(f) {
+			return f, invalid("cursor is not valid for this search.")
+		}
+		f.After = &Position{StartsAt: c.StartsAt, ID: c.ID}
+	}
+	return f, nil
+}
+
+func adminFingerprint(f AdminFilter) string {
+	return fingerprint(Filter{Query: adminFilterScope + "\x00" + f.Query})
+}

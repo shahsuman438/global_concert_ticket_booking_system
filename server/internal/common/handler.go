@@ -2,7 +2,9 @@ package common
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -74,4 +76,12 @@ func (e Endpoint[In, Out]) fail(w http.ResponseWriter, err error) {
 	}
 	e.Logger.Error(e.LogMessage, "error", err)
 	WriteError(w, http.StatusInternalServerError, CodeInternal, e.FailureMessage)
+}
+
+// DecodeJSON reads exactly one JSON value of at most maxBytes from the body
+// into dst. It reports false for an empty, malformed or oversized body, or one
+// with trailing data.
+func DecodeJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
+	return dec.Decode(dst) == nil && errors.Is(dec.Decode(&struct{}{}), io.EOF)
 }

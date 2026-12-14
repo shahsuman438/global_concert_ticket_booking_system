@@ -194,6 +194,8 @@ func TestContract(t *testing.T) {
 	r.book(app, "event closed", "k-closed", legacy)
 	r.book(app, "replay after close", "k-legacy", legacy)
 
+	recordAdmin(t, r, app, first.EventID, tag)
+
 	// An unreachable database.
 	broken, err := database.Connect(ctx, os.Getenv("TEST_DATABASE_URL"), 0)
 	if err != nil {
@@ -205,6 +207,7 @@ func TestContract(t *testing.T) {
 	r.do(down, "list down", "GET", "/api/events", "")
 	r.do(down, "get down", "GET", "/api/events/"+missingID, "")
 	r.book(down, "booking down", "k-down", legacy)
+	r.do(down, "admin list down", "GET", "/api/admin/events", "", "Authorization", "Bearer "+adminKey)
 
 	if *update {
 		if err := os.WriteFile(goldenFile, []byte(r.out.String()), 0o644); err != nil {
@@ -253,4 +256,84 @@ func TestReplayOfEarlierRecord(t *testing.T) {
 	if rec.Code != http.StatusCreated || rec.Body.String() != stored || rec.Header().Get("Idempotent-Replayed") != "true" {
 		t.Fatalf("got %d %v %s", rec.Code, rec.Header(), rec.Body)
 	}
+}
+
+// recordAdmin records the admin routes. The first event has bookings by now.
+func recordAdmin(t *testing.T, r *recorder, app http.Handler, firstID, tag string) {
+	t.Helper()
+	auth := []string{"Authorization", "Bearer " + adminKey}
+	admin := func(name, method, target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return r.do(app, name, method, target, body, auth...)
+	}
+
+	r.do(app, "admin without key", "GET", "/api/admin/events", "")
+	r.do(app, "admin wrong key", "GET", "/api/admin/events", "", "Authorization", "Bearer "+strings.Repeat("x", 40))
+	r.do(app, "admin preflight", "OPTIONS", "/api/admin/events", "", "Origin", "http://app.example")
+	admin("admin unknown route", "GET", "/api/admin/nope", "")
+
+	// Events.
+	admin("admin list", "GET", "/api/admin/events?q="+tag, "")
+	page := admin("admin list page 1", "GET", "/api/admin/events?limit=1&q="+tag, "")
+	var list struct{ NextCursor string }
+	if err := json.Unmarshal(page.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	admin("admin list page 2", "GET", "/api/admin/events?limit=1&q="+tag+"&cursor="+list.NextCursor, "")
+	admin("admin catalog cursor", "GET", "/api/admin/events?cursor="+list.NextCursor, "")
+	admin("admin get", "GET", "/api/admin/events/"+firstID, "")
+	admin("admin get unknown", "GET", "/api/admin/events/"+missingID, "")
+
+	eventID := "0b8d9c44-2f61-4c3e-a7a5-" + fmt.Sprintf("%012d", time.Now().UnixNano()%1e12)
+	testdb.CleanupEvent(t, eventID)
+	startsAt := time.Now().UTC().Add(30 * 24 * time.Hour).Format("2006-01-02T15:04")
+	create := func(categories string) string {
+		return `{"id":"` + eventID + `","name":"` + tag + ` admin","venue":"` + testdb.Venue() +
+			`","startsAtLocal":"` + startsAt + `","timeZone":"UTC","categories":[` + categories + `]}`
+	}
+	valid := create(`{"name":"VIP Lounge","quantity":20,"priceCents":15000},{"name":"Floor","quantity":100,"priceCents":8950}`)
+	admin("admin create", "POST", "/api/admin/events", valid)
+	admin("admin create repeat", "POST", "/api/admin/events", valid)
+	admin("admin create conflict", "POST", "/api/admin/events", create(`{"name":"Floor","quantity":5,"priceCents":100}`))
+	for _, c := range []struct{ name, body string }{
+		{"admin create not json", `{"id":`},
+		{"admin create no categories", create(``)},
+		{"admin create duplicate name", create(`{"name":"Floor","quantity":1,"priceCents":100},{"name":"floor","quantity":1,"priceCents":100}`)},
+		{"admin create zero price", create(`{"name":"Floor","quantity":1,"priceCents":0}`)},
+		{"admin create bad zone", strings.Replace(valid, `"UTC"`, `"Mars/Base"`, 1)},
+		{"admin create past", strings.Replace(valid, startsAt, "2020-01-01T20:00", 1)},
+	} {
+		admin(c.name, "POST", "/api/admin/events", c.body)
+	}
+
+	// Bookings.
+	search := func(rest string) string { return `{"eventId":"` + firstID + `"` + rest + `}` }
+	admin("admin bookings", "POST", "/api/admin/bookings/search", search(``))
+	admin("admin bookings declined", "POST", "/api/admin/bookings/search", search(`,"status":"payment_failed"`))
+	found := admin("admin bookings by email", "POST", "/api/admin/bookings/search", search(`,"query":"FAN@exa"`))
+	var bookings struct{ Bookings []struct{ ID string } }
+	if err := json.Unmarshal(found.Body.Bytes(), &bookings); err != nil || len(bookings.Bookings) != 1 {
+		t.Fatalf("search by email: %v %s", err, found.Body)
+	}
+	id := bookings.Bookings[0].ID
+	admin("admin bookings by id", "POST", "/api/admin/bookings/search", `{"query":"`+strings.ToUpper(id)+`"}`)
+	admin("admin bookings by id prefix", "POST", "/api/admin/bookings/search", search(`,"query":"`+id[:8]+`"`))
+	page = admin("admin bookings page 1", "POST", "/api/admin/bookings/search", search(`,"limit":2`))
+	if err := json.Unmarshal(page.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	admin("admin bookings page 2", "POST", "/api/admin/bookings/search", search(`,"limit":2,"cursor":"`+list.NextCursor+`"`))
+	admin("admin bookings cursor of another search", "POST", "/api/admin/bookings/search", `{"limit":2,"cursor":"`+list.NextCursor+`"}`)
+	for _, c := range []struct{ name, body string }{
+		{"admin bookings not json", `[1]`},
+		{"admin bookings short query", `{"query":"ab"}`},
+		{"admin bookings bad status", `{"status":"refunded"}`},
+		{"admin bookings bad event", `{"eventId":"x"}`},
+		{"admin bookings limit", `{"limit":101}`},
+	} {
+		admin(c.name, "POST", "/api/admin/bookings/search", c.body)
+	}
+	admin("admin booking", "GET", "/api/admin/bookings/"+id, "")
+	admin("admin booking unknown", "GET", "/api/admin/bookings/"+missingID, "")
+	admin("admin booking malformed", "GET", "/api/admin/bookings/nope", "")
 }

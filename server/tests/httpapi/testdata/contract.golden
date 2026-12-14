@@ -13,7 +13,7 @@ Vary: Origin
 
 === preflight
 204
-Access-Control-Allow-Headers: Content-Type, Idempotency-Key
+Access-Control-Allow-Headers: Content-Type, Idempotency-Key, Authorization
 Access-Control-Allow-Methods: GET, POST, OPTIONS
 Access-Control-Allow-Origin: http://app.example
 Access-Control-Expose-Headers: Idempotent-Replayed
@@ -22,7 +22,7 @@ Vary: Origin
 
 === list
 200
-Access-Control-Allow-Headers: Content-Type, Idempotency-Key
+Access-Control-Allow-Headers: Content-Type, Idempotency-Key, Authorization
 Access-Control-Allow-Methods: GET, POST, OPTIONS
 Access-Control-Allow-Origin: http://app.example
 Access-Control-Expose-Headers: Idempotent-Replayed
@@ -231,11 +231,11 @@ Vary: Origin
 {"error":{"code":"INVALID_REQUEST","message":"eventId must be a valid UUID."}}
 
 === bad tier
-400
+404
 Cache-Control: no-store
 Content-Type: application/json
 Vary: Origin
-{"error":{"code":"INVALID_REQUEST","message":"tier must be one of VIP, FRONT_ROW or GA."}}
+{"error":{"code":"EVENT_NOT_FOUND","message":"The event does not exist or has no tickets for this tier."}}
 
 === repeated tier
 400
@@ -249,7 +249,7 @@ Vary: Origin
 Cache-Control: no-store
 Content-Type: application/json
 Vary: Origin
-{"error":{"code":"INVALID_REQUEST","message":"items must list 1-3 tiers."}}
+{"error":{"code":"INVALID_REQUEST","message":"items must list 1-10 tiers."}}
 
 === both forms
 400
@@ -321,6 +321,255 @@ Idempotent-Replayed: true
 Vary: Origin
 {"booking": {"id": "<uuid>", "tier": "VIP", "items": [{"tier": "VIP", "quantity": 2, "lineTotalCents": 20000, "unitPriceCents": 10000}], "status": "confirmed", "eventId": "<event1>", "quantity": 2, "createdAt": "<time>", "unitPriceCents": 10000, "totalPriceCents": 20000}}
 
+=== admin without key
+401
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+Www-Authenticate: Bearer realm="admin"
+{"error":{"code":"UNAUTHORIZED","message":"A valid admin login key is required."}}
+
+=== admin wrong key
+401
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+Www-Authenticate: Bearer realm="admin"
+{"error":{"code":"UNAUTHORIZED","message":"A valid admin login key is required."}}
+
+=== admin preflight
+204
+Access-Control-Allow-Headers: Content-Type, Idempotency-Key, Authorization
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+Access-Control-Allow-Origin: http://app.example
+Access-Control-Expose-Headers: Idempotent-Replayed
+Vary: Origin
+
+
+=== admin unknown route
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"NOT_FOUND","message":"route not found"}}
+
+=== admin list
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"events":[{"id":"<event2>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","capacity":1,"sold":1,"confirmedBookings":1,"failedBookings":0,"revenueCents":1000},{"id":"<event1>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","capacity":42,"sold":5,"confirmedBookings":2,"failedBookings":2,"revenueCents":32000}],"nextCursor":null}
+
+=== admin list page 1
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"events":[{"id":"<event2>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","capacity":1,"sold":1,"confirmedBookings":1,"failedBookings":0,"revenueCents":1000}],"nextCursor":"<cursor>"}
+
+=== admin list page 2
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"events":[{"id":"<event1>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","capacity":42,"sold":5,"confirmedBookings":2,"failedBookings":2,"revenueCents":32000}],"nextCursor":null}
+
+=== admin catalog cursor
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"cursor is not valid for this search."}}
+
+=== admin get
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"event":{"id":"<event1>","name":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","capacity":42,"sold":5,"confirmedBookings":2,"failedBookings":2,"revenueCents":32000,"categories":[{"tier":"VIP","displayName":"VIP","priceCents":10000,"totalQuantity":10,"availableQuantity":7,"sold":3,"revenueCents":30000},{"tier":"FRONT_ROW","displayName":"Front Row","priceCents":5000,"totalQuantity":2,"availableQuantity":2,"sold":0,"revenueCents":0},{"tier":"GA","displayName":"General Admission","priceCents":1000,"totalQuantity":30,"availableQuantity":28,"sold":2,"revenueCents":2000}]}}
+
+=== admin get unknown
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"EVENT_NOT_FOUND","message":"The event does not exist."}}
+
+=== admin create
+201
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"event":{"id":"<uuid>","name":"<tag> admin","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","capacity":120,"sold":0,"confirmedBookings":0,"failedBookings":0,"revenueCents":0,"categories":[{"tier":"VIP_LOUNGE","displayName":"VIP Lounge","priceCents":15000,"totalQuantity":20,"availableQuantity":20,"sold":0,"revenueCents":0},{"tier":"FLOOR","displayName":"Floor","priceCents":8950,"totalQuantity":100,"availableQuantity":100,"sold":0,"revenueCents":0}]}}
+
+=== admin create repeat
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"event":{"id":"<uuid>","name":"<tag> admin","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","capacity":120,"sold":0,"confirmedBookings":0,"failedBookings":0,"revenueCents":0,"categories":[{"tier":"VIP_LOUNGE","displayName":"VIP Lounge","priceCents":15000,"totalQuantity":20,"availableQuantity":20,"sold":0,"revenueCents":0},{"tier":"FLOOR","displayName":"Floor","priceCents":8950,"totalQuantity":100,"availableQuantity":100,"sold":0,"revenueCents":0}]}}
+
+=== admin create conflict
+409
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"EVENT_EXISTS","message":"An event with this ID already exists with different details."}}
+
+=== admin create not json
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Request body must be a JSON object with id, name, venue, startsAtLocal, timeZone and categories."}}
+
+=== admin create no categories
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"categories must list 1-10 ticket categories."}}
+
+=== admin create duplicate name
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Category 2: the name \"floor\" is already used in this event."}}
+
+=== admin create zero price
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Category 1: price must be from $0.01 to $10,000.00."}}
+
+=== admin create bad zone
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"timeZone must be an IANA time zone name, such as America/New_York."}}
+
+=== admin create past
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"The event must start in the future."}}
+
+=== admin bookings
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"bookings":[{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"a@example.com","items":[{"tier":"GA","displayName":"General Admission","quantity":1,"unitPriceCents":1000,"lineTotalCents":1000}],"ticketCount":1,"totalPriceCents":1000,"status":"payment_failed","createdAt":"<time>"},{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":null,"items":[{"tier":"GA","displayName":"General Admission","quantity":1,"unitPriceCents":1000,"lineTotalCents":1000}],"ticketCount":1,"totalPriceCents":1000,"status":"payment_failed","createdAt":"<time>"},{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":null,"items":[{"tier":"VIP","displayName":"VIP","quantity":2,"unitPriceCents":10000,"lineTotalCents":20000}],"ticketCount":2,"totalPriceCents":20000,"status":"confirmed","createdAt":"<time>"},{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"Fan@example.com","items":[{"tier":"VIP","displayName":"VIP","quantity":1,"unitPriceCents":10000,"lineTotalCents":10000},{"tier":"GA","displayName":"General Admission","quantity":2,"unitPriceCents":1000,"lineTotalCents":2000}],"ticketCount":3,"totalPriceCents":12000,"status":"confirmed","createdAt":"<time>"}],"nextCursor":null}
+
+=== admin bookings declined
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"bookings":[{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"a@example.com","items":[{"tier":"GA","displayName":"General Admission","quantity":1,"unitPriceCents":1000,"lineTotalCents":1000}],"ticketCount":1,"totalPriceCents":1000,"status":"payment_failed","createdAt":"<time>"},{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":null,"items":[{"tier":"GA","displayName":"General Admission","quantity":1,"unitPriceCents":1000,"lineTotalCents":1000}],"ticketCount":1,"totalPriceCents":1000,"status":"payment_failed","createdAt":"<time>"}],"nextCursor":null}
+
+=== admin bookings by email
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"bookings":[{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"Fan@example.com","items":[{"tier":"VIP","displayName":"VIP","quantity":1,"unitPriceCents":10000,"lineTotalCents":10000},{"tier":"GA","displayName":"General Admission","quantity":2,"unitPriceCents":1000,"lineTotalCents":2000}],"ticketCount":3,"totalPriceCents":12000,"status":"confirmed","createdAt":"<time>"}],"nextCursor":null}
+
+=== admin bookings by id
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"bookings":[{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"Fan@example.com","items":[{"tier":"VIP","displayName":"VIP","quantity":1,"unitPriceCents":10000,"lineTotalCents":10000},{"tier":"GA","displayName":"General Admission","quantity":2,"unitPriceCents":1000,"lineTotalCents":2000}],"ticketCount":3,"totalPriceCents":12000,"status":"confirmed","createdAt":"<time>"}],"nextCursor":null}
+
+=== admin bookings by id prefix
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"bookings":[{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"Fan@example.com","items":[{"tier":"VIP","displayName":"VIP","quantity":1,"unitPriceCents":10000,"lineTotalCents":10000},{"tier":"GA","displayName":"General Admission","quantity":2,"unitPriceCents":1000,"lineTotalCents":2000}],"ticketCount":3,"totalPriceCents":12000,"status":"confirmed","createdAt":"<time>"}],"nextCursor":null}
+
+=== admin bookings page 1
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"bookings":[{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"a@example.com","items":[{"tier":"GA","displayName":"General Admission","quantity":1,"unitPriceCents":1000,"lineTotalCents":1000}],"ticketCount":1,"totalPriceCents":1000,"status":"payment_failed","createdAt":"<time>"},{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":null,"items":[{"tier":"GA","displayName":"General Admission","quantity":1,"unitPriceCents":1000,"lineTotalCents":1000}],"ticketCount":1,"totalPriceCents":1000,"status":"payment_failed","createdAt":"<time>"}],"nextCursor":"<cursor>"}
+
+=== admin bookings page 2
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"bookings":[{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":null,"items":[{"tier":"VIP","displayName":"VIP","quantity":2,"unitPriceCents":10000,"lineTotalCents":20000}],"ticketCount":2,"totalPriceCents":20000,"status":"confirmed","createdAt":"<time>"},{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"Fan@example.com","items":[{"tier":"VIP","displayName":"VIP","quantity":1,"unitPriceCents":10000,"lineTotalCents":10000},{"tier":"GA","displayName":"General Admission","quantity":2,"unitPriceCents":1000,"lineTotalCents":2000}],"ticketCount":3,"totalPriceCents":12000,"status":"confirmed","createdAt":"<time>"}],"nextCursor":null}
+
+=== admin bookings cursor of another search
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"cursor is not valid for this search."}}
+
+=== admin bookings not json
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Request body must be a JSON object with optional eventId, query, status, limit and cursor."}}
+
+=== admin bookings short query
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"Search with at least 3 characters of an email or 4 of a booking ID."}}
+
+=== admin bookings bad status
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"status must be confirmed or payment_failed."}}
+
+=== admin bookings bad event
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"eventId must be a valid UUID."}}
+
+=== admin bookings limit
+400
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INVALID_REQUEST","message":"limit must be a number from 1 to 100."}}
+
+=== admin booking
+200
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"booking":{"id":"<uuid>","eventId":"<event1>","eventName":"<tag>","venue":"integration-test-contract","startsAt":"<time>","timeZone":"UTC","email":"Fan@example.com","items":[{"tier":"VIP","displayName":"VIP","quantity":1,"unitPriceCents":10000,"lineTotalCents":10000},{"tier":"GA","displayName":"General Admission","quantity":2,"unitPriceCents":1000,"lineTotalCents":2000}],"ticketCount":3,"totalPriceCents":12000,"status":"confirmed","createdAt":"<time>"}}
+
+=== admin booking unknown
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"BOOKING_NOT_FOUND","message":"The booking does not exist."}}
+
+=== admin booking malformed
+404
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"BOOKING_NOT_FOUND","message":"The booking does not exist."}}
+
 === health down
 503
 Content-Type: application/json
@@ -347,4 +596,11 @@ Cache-Control: no-store
 Content-Type: application/json
 Vary: Origin
 {"error":{"code":"INTERNAL_ERROR","message":"Something went wrong. No tickets were booked; please try again."}}
+
+=== admin list down
+500
+Cache-Control: no-store
+Content-Type: application/json
+Vary: Origin
+{"error":{"code":"INTERNAL_ERROR","message":"could not load events"}}
 

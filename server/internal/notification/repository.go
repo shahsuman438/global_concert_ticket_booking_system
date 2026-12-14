@@ -40,10 +40,11 @@ func (r *repository) Ticket(ctx context.Context, bookingID string) (Ticket, erro
 	}
 
 	rows, err := r.pool.Query(ctx, `
-		SELECT tier, quantity, unit_price_cents
-		FROM booking_items
-		WHERE booking_id = $1
-		ORDER BY unit_price_cents DESC`, id)
+		SELECT inv.display_name, bi.quantity, bi.unit_price_cents
+		FROM booking_items bi
+		JOIN ticket_inventory inv ON inv.event_id = bi.event_id AND inv.tier = bi.tier
+		WHERE bi.booking_id = $1
+		ORDER BY bi.unit_price_cents DESC, bi.tier`, id)
 	if err != nil {
 		return Ticket{}, fmt.Errorf("load booking items: %w", err)
 	}

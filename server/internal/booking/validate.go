@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/mail"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -22,24 +23,47 @@ const (
 	MaxEmailLength       = 254
 	MaxMockUserIDLength  = 64
 	MaxIdempotencyKeyLen = 255
+	// MaxItems bounds the distinct categories in one booking. Each needs at
+	// least one ticket, so MaxQuantity bounds it too.
+	MaxItems = MaxQuantity
 )
+
+// codePattern is the format of a ticket category code (spec 05 §4). The
+// database has the same CHECK.
+var codePattern = regexp.MustCompile(`^[A-Z0-9_]{1,32}$`)
 
 // Legacy reports whether the request uses the single-tier form.
 func (r Request) Legacy() bool { return r.Items == nil }
 
-// Lines returns the requested tiers, highest price first, so that neither the
-// hash nor the response depends on the order the client sent them in.
+// Lines returns the requested tiers in a fixed order, so that neither the hash
+// nor the response depends on the order the client sent them in. The three
+// original tiers come first, highest reference price first, exactly as before
+// categories became data, so stored request hashes still match. Other
+// categories follow by code.
 func (r Request) Lines() []Item {
 	if r.Legacy() {
 		return []Item{{Tier: r.Tier, Quantity: r.Quantity}}
 	}
 	lines := slices.Clone(r.Items)
-	slices.SortStableFunc(lines, func(a, b Item) int {
-		ta, _ := tier.Lookup(a.Tier)
-		tb, _ := tier.Lookup(b.Tier)
-		return cmp.Compare(tb.PriceCents, ta.PriceCents)
-	})
+	slices.SortStableFunc(lines, func(a, b Item) int { return CompareTiers(a.Tier, b.Tier) })
 	return lines
+}
+
+// CompareTiers orders category codes as Lines does: the three original tiers
+// first, highest reference price first, then other codes alphabetically.
+func CompareTiers(a, b string) int {
+	ta, aKnown := tier.Lookup(a)
+	tb, bKnown := tier.Lookup(b)
+	switch {
+	case aKnown && bKnown:
+		return cmp.Compare(tb.PriceCents, ta.PriceCents)
+	case aKnown:
+		return -1
+	case bKnown:
+		return 1
+	default:
+		return cmp.Compare(a, b)
+	}
 }
 
 // Normalize trims body fields and lowercases the event ID and the email domain.
@@ -86,15 +110,17 @@ func (r *Request) validateLines() error {
 		if r.Tier != "" || r.Quantity != 0 {
 			return InvalidRequest("Send either items or tier and quantity, not both.")
 		}
-		if len(r.Items) == 0 || len(r.Items) > len(tier.All) {
-			return InvalidRequest("items must list 1-%d tiers.", len(tier.All))
+		if len(r.Items) == 0 || len(r.Items) > MaxItems {
+			return InvalidRequest("items must list 1-%d tiers.", MaxItems)
 		}
 	}
 	seen := map[string]bool{}
 	total := 0
 	for _, line := range r.Lines() {
-		if _, ok := tier.Lookup(line.Tier); !ok {
-			return InvalidRequest("tier must be one of VIP, FRONT_ROW or GA.")
+		// Whether the event sells this category is checked against its
+		// inventory, inside the booking transaction.
+		if !codePattern.MatchString(line.Tier) {
+			return InvalidRequest("tier must be a ticket category code of 1-32 capital letters, digits or underscores.")
 		}
 		if seen[line.Tier] {
 			return InvalidRequest("items must not repeat a tier.")
@@ -158,4 +184,93 @@ func isPrintableASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// Limits of an admin booking search (spec 05 A3).
+const (
+	DefaultSearchLimit = 20
+	MaxSearchLimit     = 100
+	MaxSearchQueryLen  = 254
+	// MinIDPrefix and MinEmailPart are the shortest queries that search IDs
+	// and emails.
+	MinIDPrefix  = 4
+	MinEmailPart = 3
+)
+
+var hexDigits = regexp.MustCompile(`^[0-9a-f]+$`)
+
+// Normalize trims the request and lowercases the event ID.
+func (r *SearchRequest) Normalize() {
+	r.EventID = strings.ToLower(strings.TrimSpace(r.EventID))
+	r.Query = strings.TrimSpace(r.Query)
+	r.Status = strings.TrimSpace(r.Status)
+	r.Cursor = strings.TrimSpace(r.Cursor)
+}
+
+// Filter checks a normalized request, apart from its cursor, and returns the
+// filter it asks for. Error messages never repeat the query.
+func (r SearchRequest) Filter() (SearchFilter, error) {
+	f := SearchFilter{EventID: r.EventID, Status: r.Status, Limit: r.Limit}
+	if f.Limit == 0 {
+		f.Limit = DefaultSearchLimit
+	}
+	if f.Limit < 1 || f.Limit > MaxSearchLimit {
+		return f, InvalidRequest("limit must be a number from 1 to %d.", MaxSearchLimit)
+	}
+	if f.EventID != "" && !common.IsUUID(f.EventID) {
+		return f, InvalidRequest("eventId must be a valid UUID.")
+	}
+	if f.Status != "" && f.Status != StatusConfirmed && f.Status != StatusPaymentFailed {
+		return f, InvalidRequest("status must be confirmed or payment_failed.")
+	}
+	match, err := ClassifyQuery(r.Query)
+	if err != nil {
+		return f, err
+	}
+	f.Match = match
+	return f, nil
+}
+
+// ClassifyQuery works out what a search query can match. A whole UUID matches
+// that booking ID only. Otherwise 4-32 hex digits (hyphens ignored) match the
+// IDs starting with them, and 3 or more characters match part of an email,
+// ignoring case. An empty query matches everything and returns nil.
+func ClassifyQuery(q string) (*QueryMatch, error) {
+	if q == "" {
+		return nil, nil
+	}
+	if !utf8.ValidString(q) || strings.ContainsRune(q, 0) || utf8.RuneCountInString(q) > MaxSearchQueryLen {
+		return nil, InvalidRequest("query must be text of at most %d characters.", MaxSearchQueryLen)
+	}
+	lower := strings.ToLower(q)
+	if common.IsUUID(lower) {
+		return &QueryMatch{ID: lower}, nil
+	}
+
+	m := &QueryMatch{}
+	if hex := strings.ReplaceAll(lower, "-", ""); len(hex) >= MinIDPrefix && len(hex) <= 32 && hexDigits.MatchString(hex) {
+		m.IDFrom = uuidFromHex(hex + strings.Repeat("0", 32-len(hex)))
+		m.IDTo = uuidFromHex(hex + strings.Repeat("f", 32-len(hex)))
+	}
+	if utf8.RuneCountInString(lower) >= MinEmailPart {
+		m.Email = lower
+	}
+	if m.IDFrom == "" && m.Email == "" {
+		return nil, InvalidRequest("Search with at least %d characters of an email or %d of a booking ID.", MinEmailPart, MinIDPrefix)
+	}
+	return m, nil
+}
+
+// uuidFromHex formats 32 hex digits as a hyphenated UUID.
+func uuidFromHex(h string) string {
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// TicketCount is the number of admissions in a booking's items.
+func TicketCount(items []AdminItem) int {
+	n := 0
+	for _, it := range items {
+		n += it.Quantity
+	}
+	return n
 }

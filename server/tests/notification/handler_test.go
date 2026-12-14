@@ -37,7 +37,7 @@ func ticket() Ticket {
 	return Ticket{
 		BookingID: "b-1", Email: address, EventName: "Global Concert", Venue: "Arena",
 		StartsAt:        time.Date(2027, 3, 4, 19, 30, 0, 0, time.UTC),
-		Lines:           []Line{{Tier: "VIP", Quantity: 2, UnitPriceCents: 10000}, {Tier: "GA", Quantity: 1, UnitPriceCents: 1005}},
+		Lines:           []Line{{DisplayName: "VIP", Quantity: 2, UnitPriceCents: 10000}, {DisplayName: "General Admission", Quantity: 1, UnitPriceCents: 1005}},
 		TotalPriceCents: 21005,
 	}
 }

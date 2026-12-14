@@ -2,6 +2,7 @@
 
 A concert ticket booking app with a React + TypeScript frontend (`app/`), a Go API (`server/`), and PostgreSQL as the source of truth.
 Users can browse and search events, open one, book 1–10 tickets across its tiers, and see whether the simulated payment and booking succeeded.
+An [admin dashboard](#admin-dashboard) at `/admin` creates events with their own ticket categories, reports each event's sales, searches bookings by ID or email, and prints tickets.
 
 The two properties the system is built around:
 
@@ -11,6 +12,8 @@ The two properties the system is built around:
 [`ARCHITECTURE.md`](ARCHITECTURE.md) covers the design in depth: the decision records, C4 diagrams, ER diagram, a step-by-step account of the booking race, and how the design would meet the scale, latency and availability targets.
 
 The specifications are [`01_ticket_booking.md`](.claude/specs/01_ticket_booking.md) and [`02_feature.md`](.claude/specs/02_feature.md), which extends it. The implementation plans are [`01ticket_booking_plan.md`](.claude/plan/01ticket_booking_plan.md) and [`02_feature.md`](.claude/plan/02_feature.md).
+
+The seeded events have three tiers. Events created in the admin dashboard have categories the admin names and prices (spec [`05_admin_dashboard.md`](.claude/specs/05_admin_dashboard.md)).
 
 | Tier              | Code        | Price |
 |-------------------|-------------|-------|
@@ -28,6 +31,7 @@ The specifications are [`01_ticket_booking.md`](.claude/specs/01_ticket_booking.
 - [How double-booking is prevented](#how-double-booking-is-prevented)
 - [Idempotency](#idempotency)
 - [Confirmation email](#confirmation-email)
+- [Admin dashboard](#admin-dashboard)
 - [Project layout](#project-layout)
 - [Upgrading from the first release](#upgrading-from-the-first-release)
 - [Trade-offs](#trade-offs)
@@ -51,7 +55,7 @@ docker compose up --build
 
 On startup the server applies the SQL migrations in `server/internal/database/migrations/`. These create the schema and seed 65 events: the original *Global Concert 2026* and 64 sample events dated relative to the first start, some sold out or nearly so. Each has VIP 50, Front Row 100 and GA 500 tickets. Migrations are tracked in `schema_migrations` and protected by an advisory lock, so several API instances can start at once safely.
 
-To change ports or credentials, copy `.env.example` to `.env`. To reset all data, run `docker compose down -v`, which deletes the database volume.
+To change ports or credentials, copy `.env.example` to `.env`. To use the admin dashboard, set `ADMIN_LOGIN_KEY` there to at least 12 characters (for `go run`, set it in `server/.env`); without it the admin API answers `404`, and the server logs why at startup. To reset all data, run `docker compose down -v`, which deletes the database volume.
 
 ## Local development
 
@@ -188,6 +192,11 @@ The oversell check asked for far more seats than one event had: every tier added
 |------|------|
 | `/` (`?q=&date=`) | Event list and search. More events load as you scroll. |
 | `/events/:eventId` | Booking page |
+| `/admin` | Admin sign-in, then all events with sales figures |
+| `/admin/events/new` | Create an event and its ticket categories |
+| `/admin/events/:eventId` | One event's figures per category, and its bookings |
+| `/admin/bookings` | Bookings across all events, searchable by booking ID or email |
+| `/admin/bookings/:bookingId/print` | Printable tickets, one per admission |
 | `/404` and anything else | Page not found. This is decided in the browser; nginx answers `200`. |
 
 ## API
@@ -269,7 +278,7 @@ curl -i http://localhost:8080/api/bookings \
 }
 ```
 
-- `items` holds 1–3 distinct tiers, each at least 1, at most 10 tickets in total.
+- `items` holds 1–10 distinct tiers (ticket categories) of the event, each at least 1, at most 10 tickets in total. A code the event does not sell is `404 EVENT_NOT_FOUND`.
 - `email` is one plain address. It is stored with the booking, never logged and not echoed back. A confirmed booking queues a [confirmation email](#confirmation-email).
 - The server ignores any price the client sends; totals always come from the database. `simulatePaymentFailure` is a demo control only.
 - For clients of the first release, `tier` and `quantity` are still accepted in place of `items`, and `email` may be left out. **Only the new web app enforces the email until that support is removed.**
@@ -337,6 +346,30 @@ SELECT id, metadata, attempts, last_error FROM task_queue WHERE status = 'failed
 UPDATE task_queue SET status = 'queued', attempts = 0, run_at = now(), updated_at = now() WHERE id = '…';
 ```
 
+## Admin dashboard
+
+Open http://localhost:3000/admin (or :5173 in development) and sign in with the login key from `ADMIN_LOGIN_KEY`. The key is kept in `sessionStorage`, so it never outlives the browser session. A tab opened from the dashboard, such as the print view, gets the key from an open admin tab over a `BroadcastChannel` instead of asking again. Signing out, or any `401`, signs out every admin tab. The admin pages are a separate code chunk that customers never download.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/admin/events?limit=&cursor=&q=` | All events, latest first, past ones included, with capacity, sold, bookings and revenue |
+| `GET /api/admin/events/{id}` | One event with figures per category |
+| `POST /api/admin/events` | Create an event and its categories |
+| `POST /api/admin/bookings/search` | List and search bookings, newest first |
+| `GET /api/admin/bookings/{id}` | One booking with its event, for printing |
+
+Every admin request needs `Authorization: Bearer <ADMIN_LOGIN_KEY>` (`401 UNAUTHORIZED` otherwise), and every admin response is `Cache-Control: no-store`.
+
+```sh
+curl -i http://localhost:8080/api/admin/events \
+  -H "Authorization: Bearer $ADMIN_LOGIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"id":"0b8d9c44-2f61-4c3e-a7a5-8f1d2e3c4b5a","name":"Aurora Nights","venue":"Madison Square Garden","startsAtLocal":"2027-03-14T20:00","timeZone":"America/New_York","categories":[{"name":"VIP Lounge","quantity":200,"priceCents":15000},{"name":"Balcony","quantity":1500,"priceCents":4500}]}'
+```
+
+- **Creating an event.** The client generates `id` once per form: sending the same event again returns `200` with the stored event, and different details with that ID are `409 EVENT_EXISTS`. `startsAtLocal` is the wall-clock time at the venue in `timeZone`; a time skipped by a daylight-saving change is rejected and a repeated one takes the earlier instant. 1–10 categories, names unique ignoring case, 1–100,000 tickets, $0.01–$10,000.00. Each category's code comes from its name (`VIP Lounge` → `VIP_LOUNGE`) and is what bookings send as `tier`. The form takes dollars and converts them to cents as text, never through floating point.
+- **Searching bookings.** `{"eventId","query","status","limit","cursor"}`, all optional. `query` matches a whole booking ID, the start of one (4 or more hex digits, a range on the primary key) or part of an email (3 or more characters, a trigram index), ignoring case. It is a `POST` so that an email never appears in a URL or access log; the web app keeps the search out of the URL and storage too. Paging is by keyset cursor, with Next and Previous.
+- **Printed tickets.** One ticket per admission: 5 VIP + 3 Balcony prints 8. Each is 5.5 × 2 in with a 1.5 in tear-off stub, four to a Letter or A4 page, black on white so greyscale and "no backgrounds" print the same. It shows the event, venue, date and time in the venue's time zone, category, price, "Ticket 3 of 8", a ticket number (first 8 characters of the booking ID and the admission number, e.g. `4B7F6C1E-03`) and the full booking ID. It has no email and no QR code. Only confirmed bookings print, and a reprint is identical.
+
 ## Project layout
 
 ```text
@@ -346,6 +379,7 @@ app/                         React + TS (Vite); nginx serves the build in Docker
   src/pages/                 home, booking and not-found pages
   src/hooks/                 event list, one event, booking (idempotency keys), mock user ID
   src/components/            search, event list, booking form and result
+  src/admin/                 admin dashboard (lazy chunk): client, pages, tickets and print styles
   tests/                     all frontend tests; support/ holds the fake API and setup
 server/
   cmd/api/                   entrypoint, graceful shutdown
@@ -353,7 +387,7 @@ server/
   docs/                      generated Swagger description; do not edit
   scripts/                   load-test data
   internal/booking/          bookings: controller, service, repository, data, validation, payment
-  internal/event/            event catalog: controller, service, repository, data
+  internal/event/            event catalog and its administration: controller, service, repository, data, validation
   internal/tasks/            task queue and the worker that processes it
   internal/notification/     confirmation email and the simulated sender
   internal/common/           domain errors, response writers, route registration, generic Create/Get/GetBy handlers
@@ -383,6 +417,9 @@ Between steps 1 and 2 the old web app re-reads the now cacheable list after a bo
 - **Synchronous booking with a local payment simulation.** A real payment provider should not be called while holding a lock. The production design is: reserve inventory with an expiry, charge the card outside the transaction, then confirm or release the reservation through an idempotent state machine.
 - **One write authority per event rather than active-active writes.** A distant user may see more latency, but regional copies decrementing stock independently would oversell.
 - **A queue in PostgreSQL rather than a message broker.** The task commits with the booking, with nothing extra to run. Polling every second and one task at a time are enough for email; a slow send delays the ones behind it. Finished tasks are kept, and there is no cleanup job.
+- **One shared admin login key rather than admin accounts.** It is simple to run, but there is no per-person audit and changing it signs everyone out. Use a long random key outside local development. Accounts and roles would come with a real identity provider.
+- **Emails in admin responses.** The admin needs them to find a customer's booking, so admin responses carry them, uncached; they still never reach a URL, a log or an error message.
+- **Printing from the browser rather than generating PDFs.** HTML and print CSS need no new dependency, and "Save as PDF" covers the PDF case. A QR code is left out until something scans tickets.
 - **Mock identity rather than authentication.** The identity only scopes idempotency keys for the demo; it is not a security boundary.
 - **Integer cents.** They avoid floating-point rounding errors.
 - **Idempotency records are kept indefinitely.** Production would expire them, for example after 24 hours; a cleanup job is out of scope.

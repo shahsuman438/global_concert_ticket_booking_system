@@ -21,6 +21,8 @@ type Config struct {
 	WorkerEnabled bool
 	// EmailFailureRate is the share of simulated email sends that fail.
 	EmailFailureRate float64
+	// AdminLoginKey is the key the admin signs in with. Never log it.
+	AdminLoginKey string
 }
 
 func Load() (Config, error) {
@@ -32,6 +34,7 @@ func Load() (Config, error) {
 		Port:          getenv("PORT", "8080"),
 		DatabaseURL:   os.Getenv("DATABASE_URL"),
 		RunMigrations: getenv("RUN_MIGRATIONS", "true") == "true",
+		AdminLoginKey: strings.TrimSpace(os.Getenv("ADMIN_LOGIN_KEY")),
 	}
 	if cfg.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")

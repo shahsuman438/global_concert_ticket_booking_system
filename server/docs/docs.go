@@ -15,9 +15,304 @@ const docTemplate = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/api/admin/bookings/search": {
+            "post": {
+                "security": [
+                    {
+                        "AdminLoginKey": []
+                    }
+                ],
+                "description": "Newest first. query matches a whole booking ID, the start of one (4+ hex digits) or part of an email (3+ characters), ignoring case. A POST, so that emails stay out of URLs and logs. Not cached.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "List and search bookings (admin)",
+                "parameters": [
+                    {
+                        "description": "Filters; all optional. limit 1-100, default 20",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/booking.SearchRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/booking.searchBody"
+                        }
+                    },
+                    "400": {
+                        "description": "INVALID_REQUEST",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "UNAUTHORIZED",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/admin/bookings/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "AdminLoginKey": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Get one booking with its event, for printing (admin)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Booking ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/booking.adminBookingBody"
+                        }
+                    },
+                    "401": {
+                        "description": "UNAUTHORIZED",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "BOOKING_NOT_FOUND",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/admin/events": {
+            "get": {
+                "security": [
+                    {
+                        "AdminLoginKey": []
+                    }
+                ],
+                "description": "Latest first, past events included. Not cached.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "List all events with sales figures (admin)",
+                "parameters": [
+                    {
+                        "maximum": 50,
+                        "minimum": 1,
+                        "type": "integer",
+                        "default": 20,
+                        "description": "Page size",
+                        "name": "limit",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "nextCursor of the previous page; belongs to one search",
+                        "name": "cursor",
+                        "in": "query"
+                    },
+                    {
+                        "maxLength": 100,
+                        "type": "string",
+                        "description": "Case-insensitive part of the event name",
+                        "name": "q",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/event.adminEventList"
+                        }
+                    },
+                    "400": {
+                        "description": "INVALID_REQUEST",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "UNAUTHORIZED",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "security": [
+                    {
+                        "AdminLoginKey": []
+                    }
+                ],
+                "description": "The client generates the ID once per form: sending the same event again returns 200 with the stored event, and different details with that ID are 409. startsAtLocal is the wall-clock time at the venue in timeZone. Prices are integer cents.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Create an event and its ticket categories (admin)",
+                "parameters": [
+                    {
+                        "description": "The event",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/event.CreateRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Already created with this ID",
+                        "schema": {
+                            "$ref": "#/definitions/event.adminEventBody"
+                        }
+                    },
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/event.adminEventBody"
+                        }
+                    },
+                    "400": {
+                        "description": "INVALID_REQUEST",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "401": {
+                        "description": "UNAUTHORIZED",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "409": {
+                        "description": "EVENT_EXISTS",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/admin/events/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "AdminLoginKey": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "admin"
+                ],
+                "summary": "Get one event with figures per ticket category (admin)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Event ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/event.adminEventBody"
+                        }
+                    },
+                    "401": {
+                        "description": "UNAUTHORIZED",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "404": {
+                        "description": "EVENT_NOT_FOUND",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/common.errorBody"
+                        }
+                    }
+                }
+            }
+        },
         "/api/bookings": {
             "post": {
-                "description": "All-or-nothing across tiers: 1-3 distinct tiers, at most 10 tickets. Sending the same request with the same Idempotency-Key returns the original 201 or 402. Prices come from the server. \"tier\" and \"quantity\" are the first release's form; send them or \"items\", not both.",
+                "description": "All-or-nothing across tiers: 1-10 distinct ticket categories of the event, at most 10 tickets. Sending the same request with the same Idempotency-Key returns the original 201 or 402. Prices come from the server. \"tier\" and \"quantity\" are the first release's form; send them or \"items\", not both.",
                 "consumes": [
                     "application/json"
                 ],
@@ -261,6 +556,72 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "booking.AdminBooking": {
+            "type": "object",
+            "properties": {
+                "createdAt": {
+                    "type": "string"
+                },
+                "email": {
+                    "description": "Email is nil for bookings made before emails were collected.",
+                    "type": "string"
+                },
+                "eventId": {
+                    "type": "string"
+                },
+                "eventName": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "items": {
+                    "description": "Items are in the order of Lines, which numbers printed tickets.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/booking.AdminItem"
+                    }
+                },
+                "startsAt": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "ticketCount": {
+                    "type": "integer"
+                },
+                "timeZone": {
+                    "type": "string"
+                },
+                "totalPriceCents": {
+                    "type": "integer"
+                },
+                "venue": {
+                    "type": "string"
+                }
+            }
+        },
+        "booking.AdminItem": {
+            "type": "object",
+            "properties": {
+                "displayName": {
+                    "type": "string"
+                },
+                "lineTotalCents": {
+                    "type": "integer"
+                },
+                "quantity": {
+                    "type": "integer"
+                },
+                "tier": {
+                    "type": "string"
+                },
+                "unitPriceCents": {
+                    "type": "integer"
+                }
+            }
+        },
         "booking.Booking": {
             "type": "object",
             "properties": {
@@ -356,6 +717,35 @@ const docTemplate = `{
                 }
             }
         },
+        "booking.SearchRequest": {
+            "type": "object",
+            "properties": {
+                "cursor": {
+                    "type": "string"
+                },
+                "eventId": {
+                    "type": "string"
+                },
+                "limit": {
+                    "type": "integer"
+                },
+                "query": {
+                    "description": "Query is a booking ID, the start of one, or part of an email address.",
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "booking.adminBookingBody": {
+            "type": "object",
+            "properties": {
+                "booking": {
+                    "$ref": "#/definitions/booking.AdminBooking"
+                }
+            }
+        },
         "booking.confirmedBody": {
             "type": "object",
             "properties": {
@@ -386,6 +776,20 @@ const docTemplate = `{
                 }
             }
         },
+        "booking.searchBody": {
+            "type": "object",
+            "properties": {
+                "bookings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/booking.AdminBooking"
+                    }
+                },
+                "nextCursor": {
+                    "type": "string"
+                }
+            }
+        },
         "common.errorBody": {
             "type": "object",
             "properties": {
@@ -402,6 +806,154 @@ const docTemplate = `{
                 },
                 "details": {},
                 "message": {
+                    "type": "string"
+                }
+            }
+        },
+        "event.AdminCategory": {
+            "type": "object",
+            "properties": {
+                "availableQuantity": {
+                    "type": "integer"
+                },
+                "displayName": {
+                    "type": "string"
+                },
+                "priceCents": {
+                    "type": "integer"
+                },
+                "revenueCents": {
+                    "type": "integer"
+                },
+                "sold": {
+                    "type": "integer"
+                },
+                "tier": {
+                    "type": "string"
+                },
+                "totalQuantity": {
+                    "type": "integer"
+                }
+            }
+        },
+        "event.AdminEvent": {
+            "type": "object",
+            "properties": {
+                "capacity": {
+                    "description": "Capacity is the number of tickets of all categories.",
+                    "type": "integer"
+                },
+                "confirmedBookings": {
+                    "type": "integer"
+                },
+                "failedBookings": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "revenueCents": {
+                    "description": "RevenueCents is the total of confirmed bookings.",
+                    "type": "integer"
+                },
+                "sold": {
+                    "type": "integer"
+                },
+                "startsAt": {
+                    "type": "string"
+                },
+                "timeZone": {
+                    "type": "string"
+                },
+                "venue": {
+                    "type": "string"
+                }
+            }
+        },
+        "event.AdminEventDetail": {
+            "type": "object",
+            "properties": {
+                "capacity": {
+                    "description": "Capacity is the number of tickets of all categories.",
+                    "type": "integer"
+                },
+                "categories": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/event.AdminCategory"
+                    }
+                },
+                "confirmedBookings": {
+                    "type": "integer"
+                },
+                "failedBookings": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "revenueCents": {
+                    "description": "RevenueCents is the total of confirmed bookings.",
+                    "type": "integer"
+                },
+                "sold": {
+                    "type": "integer"
+                },
+                "startsAt": {
+                    "type": "string"
+                },
+                "timeZone": {
+                    "type": "string"
+                },
+                "venue": {
+                    "type": "string"
+                }
+            }
+        },
+        "event.CategoryInput": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "priceCents": {
+                    "type": "integer"
+                },
+                "quantity": {
+                    "type": "integer"
+                }
+            }
+        },
+        "event.CreateRequest": {
+            "type": "object",
+            "properties": {
+                "categories": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/event.CategoryInput"
+                    }
+                },
+                "id": {
+                    "description": "ID is generated by the client once per form, so that sending the form\nagain cannot create a second event.",
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "startsAtLocal": {
+                    "description": "StartsAtLocal is the wall-clock time at the venue, e.g. 2027-03-14T20:00.",
+                    "type": "string"
+                },
+                "timeZone": {
+                    "type": "string"
+                },
+                "venue": {
                     "type": "string"
                 }
             }
@@ -479,6 +1031,28 @@ const docTemplate = `{
                 }
             }
         },
+        "event.adminEventBody": {
+            "type": "object",
+            "properties": {
+                "event": {
+                    "$ref": "#/definitions/event.AdminEventDetail"
+                }
+            }
+        },
+        "event.adminEventList": {
+            "type": "object",
+            "properties": {
+                "events": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/event.AdminEvent"
+                    }
+                },
+                "nextCursor": {
+                    "type": "string"
+                }
+            }
+        },
         "event.eventBody": {
             "type": "object",
             "properties": {
@@ -508,6 +1082,14 @@ const docTemplate = `{
                     "type": "string"
                 }
             }
+        }
+    },
+    "securityDefinitions": {
+        "AdminLoginKey": {
+            "description": "\"Bearer \" followed by ADMIN_LOGIN_KEY. Admin routes return 404 when ADMIN_LOGIN_KEY is unset or shorter than 12 characters.",
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header"
         }
     }
 }`

@@ -36,7 +36,7 @@ type Ticket struct {
 
 // Line is one tier of a ticket.
 type Line struct {
-	Tier           string
+	DisplayName    string
 	Quantity       int
 	UnitPriceCents int
 }

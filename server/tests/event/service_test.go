@@ -65,10 +65,11 @@ func TestListSummaries(t *testing.T) {
 	}
 }
 
-func TestGetNamesTiersAndPassesErrorsOn(t *testing.T) {
-	repo := fakeRepository{events: []Event{{Tiers: []Tier{{Tier: "FRONT_ROW"}}}}}
+// Category names are data: the service passes the stored name on unchanged.
+func TestGetKeepsStoredNamesAndPassesErrorsOn(t *testing.T) {
+	repo := fakeRepository{events: []Event{{Tiers: []Tier{{Tier: "BALCONY", DisplayName: "Balcony"}}}}}
 	e, err := NewService(repo).Get(context.Background(), "id")
-	if err != nil || e.Tiers[0].DisplayName != "Front Row" {
+	if err != nil || e.Tiers[0].DisplayName != "Balcony" {
 		t.Fatalf("got %+v, %v", e, err)
 	}
 	if _, err := NewService(fakeRepository{err: ErrNotFound}).Get(context.Background(), "id"); !errors.Is(err, ErrNotFound) {

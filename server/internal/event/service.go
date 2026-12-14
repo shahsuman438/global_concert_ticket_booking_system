@@ -2,8 +2,7 @@ package event
 
 import (
 	"context"
-
-	"concert-booking/server/internal/tier"
+	"time"
 )
 
 type service struct {
@@ -27,25 +26,13 @@ func (s *service) List(ctx context.Context, f Filter) (Page, error) {
 	}
 	page.Events = make([]Summary, len(events))
 	for i, e := range events {
-		nameTiers(e)
 		page.Events[i] = summarize(e)
 	}
 	return page, nil
 }
 
 func (s *service) Get(ctx context.Context, id string) (Event, error) {
-	e, err := s.repo.GetEvent(ctx, id)
-	if err != nil {
-		return Event{}, err
-	}
-	nameTiers(e)
-	return e, nil
-}
-
-func nameTiers(e Event) {
-	for i := range e.Tiers {
-		e.Tiers[i].DisplayName = tier.DisplayName(e.Tiers[i].Tier)
-	}
+	return s.repo.GetEvent(ctx, id)
 }
 
 // summarize derives the list fields from an event's tiers. "Few left" means
@@ -67,4 +54,75 @@ func summarize(e Event) Summary {
 		s.Availability = AvailabilityFewLeft
 	}
 	return s
+}
+
+type adminService struct {
+	repo AdminRepository
+	now  func() time.Time
+}
+
+// NewAdminService returns the event administration service. now gives the
+// current time; pass time.Now outside tests.
+func NewAdminService(repo AdminRepository, now func() time.Time) AdminService {
+	return &adminService{repo: repo, now: now}
+}
+
+func (s *adminService) Now() time.Time { return s.now() }
+
+// Create stores the event once. Sending the same event again with its ID
+// returns it as stored; sending different details with that ID is a conflict.
+func (s *adminService) Create(ctx context.Context, e NewEvent) (Created, error) {
+	inserted, err := s.repo.InsertEvent(ctx, e)
+	if err != nil {
+		return Created{}, err
+	}
+	if !inserted {
+		stored, err := s.repo.StoredEvent(ctx, e.ID)
+		if err != nil {
+			return Created{}, err
+		}
+		if !sameEvent(stored, e) {
+			return Created{}, ErrEventExists
+		}
+	}
+	detail, err := s.repo.AdminEvent(ctx, e.ID)
+	if err != nil {
+		return Created{}, err
+	}
+	return Created{Event: detail, Created: inserted}, nil
+}
+
+func (s *adminService) List(ctx context.Context, f AdminFilter) (AdminPage, error) {
+	events, err := s.repo.ListAdminEvents(ctx, f)
+	if err != nil {
+		return AdminPage{}, err
+	}
+	page := AdminPage{Events: events, More: len(events) > f.Limit}
+	if page.More {
+		page.Events = events[:f.Limit]
+	}
+	return page, nil
+}
+
+func (s *adminService) Get(ctx context.Context, id string) (AdminEventDetail, error) {
+	return s.repo.AdminEvent(ctx, id)
+}
+
+// sameEvent reports whether two events have the same details. Categories are
+// compared by code, in any order.
+func sameEvent(a, b NewEvent) bool {
+	if a.ID != b.ID || a.Name != b.Name || a.Venue != b.Venue || a.TimeZone != b.TimeZone ||
+		!a.StartsAt.Equal(b.StartsAt) || len(a.Categories) != len(b.Categories) {
+		return false
+	}
+	byCode := make(map[string]NewCategory, len(a.Categories))
+	for _, c := range a.Categories {
+		byCode[c.Code] = c
+	}
+	for _, c := range b.Categories {
+		if byCode[c.Code] != c {
+			return false
+		}
+	}
+	return true
 }

@@ -16,10 +16,15 @@ export const API_PATHS = {
   events: '/api/events',
   event: (id: string) => `/api/events/${encodeURIComponent(id)}`,
   bookings: '/api/bookings',
+  adminEvents: '/api/admin/events',
+  adminEvent: (id: string) => `/api/admin/events/${encodeURIComponent(id)}`,
+  adminBookingSearch: '/api/admin/bookings/search',
+  adminBooking: (id: string) => `/api/admin/bookings/${encodeURIComponent(id)}`,
 } as const
 
 export const HTTP_HEADERS = {
   contentType: 'Content-Type',
+  authorization: 'Authorization',
   idempotencyKey: 'Idempotency-Key',
   /** Set by the server when it returns the stored response of an earlier request. */
   idempotentReplayed: 'Idempotent-Replayed',
@@ -27,6 +32,7 @@ export const HTTP_HEADERS = {
 
 export const HTTP_STATUS = {
   created: 201,
+  unauthorized: 401,
   paymentRequired: 402,
   notFound: 404,
   /** Every status from here up is a server error, so the outcome is unknown. */
@@ -62,6 +68,11 @@ export const ROUTES = {
   home: '/',
   notFound: '/404',
   event: (id: string) => `/events/${id}`,
+  admin: '/admin',
+  adminNewEvent: '/admin/events/new',
+  adminEvent: (id: string) => `/admin/events/${id}`,
+  adminBookings: '/admin/bookings',
+  adminPrint: (bookingId: string) => `/admin/bookings/${bookingId}/print`,
 } as const
 
 // ─── Booking ─────────────────────────────────────────────────────────────────
@@ -90,4 +101,26 @@ export const STORAGE_KEYS = {
   mockUserId: 'concert.mockUserId',
   /** sessionStorage: a booking that was sent but never definitively answered. */
   pendingBooking: (eventId: string) => `concert.pendingBooking.${eventId}`,
+  /** sessionStorage: the admin login key, kept only while the tab is open. */
+  adminLoginKey: 'concert.adminLoginKey',
+} as const
+
+// ─── Admin ───────────────────────────────────────────────────────────────────
+
+/** Shortest admin login key the server accepts (ADMIN_LOGIN_KEY). */
+export const MIN_ADMIN_LOGIN_KEY_LENGTH = 12
+
+/** Page sizes offered for the admin booking list. */
+export const ADMIN_PAGE_SIZES = [20, 50] as const
+
+/** Shortest search the server accepts: part of an email. */
+export const MIN_BOOKING_QUERY_LENGTH = 3
+
+/** Limits of a new event; the server enforces the same ones. */
+export const EVENT_LIMITS = {
+  maxNameLength: 200,
+  maxCategoryNameLength: 40,
+  maxCategories: 10,
+  maxQuantity: 100_000,
+  maxPriceCents: 1_000_000,
 } as const
